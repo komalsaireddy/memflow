@@ -30,6 +30,7 @@ def plan_adaptive_cache(
     max_question_tokens: int = 0,
     max_new_tokens: int,
     available_bytes: int,
+    kvzip_supported: bool = True,
     restore_supported: bool,
     predicted_peak_bytes: int | None = None,
     user_budget_bytes: int | None = None,
@@ -78,7 +79,8 @@ def plan_adaptive_cache(
             user_budget_bytes=user_budget_bytes,
             safety_margin=safety_margin,
             policy=Policy.ADAPTIVE,
-            restore_supported=can_restore,
+            kvzip_supported=kvzip_supported,
+            restore_supported=can_restore and kvzip_supported,
         ))
 
     decision = decide(restore_supported)

@@ -310,6 +310,24 @@ class CoreTests(unittest.TestCase):
         self.assertGreater(plan.estimated_prefill_peak_bytes,
                            plan.predicted_peak_bytes or 0)
 
+    def test_adaptive_plan_never_selects_unavailable_compression_backend(self):
+        config = CacheConfig(32, 32, 128, 2)
+        fits = plan_adaptive_cache(
+            config, context_tokens=100, max_question_tokens=12, max_new_tokens=128,
+            available_bytes=16 * 1024**3, kvzip_supported=False,
+            restore_supported=True,
+        )
+        self.assertTrue(fits.admitted)
+        self.assertEqual(fits.method, "full_cache")
+        cannot_compress = plan_adaptive_cache(
+            config, context_tokens=100, max_question_tokens=12, max_new_tokens=4096,
+            available_bytes=1_600_000_000, kvzip_supported=False,
+            restore_supported=True,
+        )
+        self.assertFalse(cannot_compress.admitted)
+        self.assertEqual(cannot_compress.method, "reject")
+        self.assertIn("KVzip is unavailable", cannot_compress.reason)
+
     def test_transformers_fallback_reprefills_each_question_without_kvpress(self):
         from memflow.engine import TransformersEngine
         engine = object.__new__(TransformersEngine)

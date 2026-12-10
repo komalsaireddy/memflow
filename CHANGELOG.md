@@ -11,6 +11,7 @@
 - Added a mocked KVPress handoff test for one shared context and a multi-question batch; upstream model behavior is still unverified.
 - Lazy-loaded benchmark charts to reduce the dashboard's initial JavaScript bundle.
 - Verified the adaptive API rejects a full-context prefill that exceeds available memory before inference starts.
+- Made adaptive routing aware of KVPress import availability; it now uses full cache when compression dependencies are missing and rejects when full cache cannot fit.
 - Expanded controller, scheduler, and full-cache fallback tests.
 
 ## 0.1.0 — 2026-12-10

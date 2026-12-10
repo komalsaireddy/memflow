@@ -24,7 +24,7 @@ For a separate NVIDIA KVPress research environment, use Python 3.11 on a Linux C
 ## Design
 
 - Cache sizes use `2 × layers × KV heads × head dimension × tokens × batch × bytes/element`; grouped-query attention uses KV heads, not query heads.
-- The controller estimates context, longest question, future output, concurrent requests, scratch space, and RestoreKV reserve before selecting an adaptive route. Scratch and restore reserves are analytical and need calibration on supported hardware.
+- The controller estimates context, longest question, future output, concurrent requests, scratch space, and RestoreKV reserve before selecting an adaptive route. It checks whether KVPress imports are available; without KVzip, AMC uses full cache only if its budget fits and otherwise rejects before inference. Scratch and restore reserves are analytical and need calibration on supported hardware.
 - The optional memory predictor trains from measured observations only. AMC loads it only when the artifact has the expected feature schema, at least ten held-out validation samples, and validation MAE/RMSE no worse than the analytical baseline; otherwise it reports the reason and uses analytical admission. No measurement dataset or trained model is bundled.
 - The fabric simulator is separate from inference and labels every output `SIMULATED`.
 - The `TransformersEngine` is a full-cache baseline with CPU/CUDA/MPS device selection and token streaming. If KVPress is absent, its multi-question fallback re-prefills the context for every question and labels that behavior; compression methods require KVPress.

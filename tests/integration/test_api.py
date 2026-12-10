@@ -133,6 +133,8 @@ class ApiIntegrationTests(unittest.TestCase):
             "text": "shared context", "owner": "alice"})
         context_id = created.json()["context_id"]
         with patch("memflow.benchmarks._available_memory_bytes", return_value=1_600_000_000), \
+             patch("memflow.api.kvzip_available", return_value=True), \
+             patch("memflow.api.restorekv_available", return_value=True), \
              patch.dict("os.environ", {"MEMFLOW_PREDICTOR_PATH": "",
                                        "MEMFLOW_PREDICTOR_REPORT": ""}):
             response = self.client.post("/api/v1/cache/optimise", json={
@@ -148,7 +150,9 @@ class ApiIntegrationTests(unittest.TestCase):
         large_context = self.client.post("/api/v1/contexts", json={
             "text": "token " * 30_000, "owner": "alice"})
         self.assertEqual(large_context.status_code, 201)
-        with patch("memflow.benchmarks._available_memory_bytes", return_value=1_600_000_000):
+        with patch("memflow.benchmarks._available_memory_bytes", return_value=1_600_000_000), \
+             patch("memflow.api.kvzip_available", return_value=True), \
+             patch("memflow.api.restorekv_available", return_value=True):
             rejected = self.client.post("/api/v1/cache/optimise", json={
                 "context_id": large_context.json()["context_id"], "owner": "alice",
                 "questions": ["question"], "method": "adaptive", "max_new_tokens": 4096})

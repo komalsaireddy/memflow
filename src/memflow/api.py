@@ -11,7 +11,8 @@ from .hardware import discover_hardware
 from .scheduler import RequestScheduler
 from .orchestration import plan_adaptive_cache
 from .cache import config_from_hf
-from .research import SUPPORTED_RESTOREKV_KVPRESS_MODELS
+from .research import (SUPPORTED_RESTOREKV_KVPRESS_MODELS, kvzip_available,
+                       restorekv_available)
 
 try:
     from fastapi import FastAPI, HTTPException, Request
@@ -116,13 +117,14 @@ def expire_contexts() -> None:
 
 @app.get("/health")
 def health():
-    import importlib.util
-    kvpress_installed = importlib.util.find_spec("kvpress") is not None
+    kvzip_ready = kvzip_available()
+    restorekv_ready = restorekv_available()
     _, predictor_state = load_memory_predictor()
     return {"status": "ok", "model_loaded": engine is not None,
             "memory_predictor": predictor_state,
-            "compression_methods": {"kvzip": "installed; model call not verified" if kvpress_installed else "install research-kvpress extra",
-                                    "restorekv": "adapter loads for supported model names" if kvpress_installed else "install research-kvpress extra"}}
+            "compression_methods": {
+                "kvzip": "pipeline imports available; model call not verified" if kvzip_ready else "install compatible research-kvpress extra",
+                "restorekv": "press imports available; model call not verified" if restorekv_ready else "RestoreKV press unavailable"}}
 
 
 @app.get("/api/v1/models")
@@ -303,6 +305,8 @@ def answer_context(request: OptimizeInput):
             parameter = next(engine.model.parameters())
             cache_config = config_from_hf(engine.model.config, int(parameter.element_size()))
             model_name = engine.model_id.rstrip("/").split("/")[-1]
+            kvzip_ready = kvzip_available()
+            restorekv_ready = restorekv_available()
             predictor, predictor_state = load_memory_predictor()
             predicted_peak_bytes = None
             parameters = list(engine.model.parameters()) if predictor is not None else []
@@ -342,7 +346,9 @@ def answer_context(request: OptimizeInput):
                 max_question_tokens=max_question_tokens,
                 max_new_tokens=request.max_new_tokens,
                 available_bytes=available,
-                restore_supported=model_name in SUPPORTED_RESTOREKV_KVPRESS_MODELS,
+                kvzip_supported=kvzip_ready,
+                restore_supported=(kvzip_ready and restorekv_ready
+                                   and model_name in SUPPORTED_RESTOREKV_KVPRESS_MODELS),
                 predicted_peak_bytes=predicted_peak_bytes,
                 user_budget_bytes=request.memory_budget_bytes,
                 safety_margin=request.safety_margin,

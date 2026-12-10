@@ -25,6 +25,7 @@ class Workload:
     user_budget_bytes: int | None = None
     safety_margin: float = 0.15
     policy: Policy = Policy.ADAPTIVE
+    kvzip_supported: bool = True
     restore_supported: bool = False
     historical_latency_ms: float | None = None
     latency_target_ms: float | None = None
@@ -88,6 +89,8 @@ def choose_configuration(config: CacheConfig, request: Workload) -> Decision:
             ratios = (0.4, 0.25, 0.2, 0.1, 0.05, 0.5, 1.0)
         elif target < full_cache:
             ratios = (0.5, 0.4, 0.25, 0.2, 0.1, 0.05, 1.0)
+    if not request.kvzip_supported:
+        ratios = (1.0,)
     for ratio in ratios:
         final = int(full_cache * ratio)
         restore = mode == Policy.ADAPTIVE and request.restore_supported and ratio <= 0.25 and ratio < 1.0
@@ -95,5 +98,7 @@ def choose_configuration(config: CacheConfig, request: Workload) -> Decision:
         if final <= target:
             return Decision(True, ratio < 1.0, ratio, restore, False, False, prefill_peak,
                             final, "Admitted; budget includes generated-token growth")
-    return Decision(False, False, None, False, True, False, prefill_peak, None,
-                    "No supported retention budget fits; request should be queued or rejected")
+    reason = ("KVzip is unavailable and full cache does not fit"
+              if not request.kvzip_supported else
+              "No supported retention budget fits; request should be queued or rejected")
+    return Decision(False, False, None, False, True, False, prefill_peak, None, reason)

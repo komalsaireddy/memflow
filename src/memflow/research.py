@@ -6,6 +6,30 @@ SUPPORTED_RESTOREKV_KVPRESS_MODELS = {
 SUPPORTED_RETENTION_RATIOS = (1.0, 0.5, 0.4, 0.25, 0.2, 0.1, 0.05)
 
 
+def kvzip_available() -> bool:
+    """Return whether the pipeline and KVzip imports needed by inference work."""
+    from importlib import import_module
+    try:
+        import_module("kvpress.pipeline")
+        import_module("kvpress.presses.kvzip_press")
+        transformers = import_module("transformers")
+        return hasattr(transformers, "DynamicCache")
+    except (ImportError, RuntimeError, OSError):
+        return False
+
+
+def restorekv_available() -> bool:
+    """Return whether the upstream RestoreKV press can be imported."""
+    if not kvzip_available():
+        return False
+    from importlib import import_module
+    try:
+        module = import_module("kvpress.presses.restorekv_press")
+        return hasattr(module, "RestoreKVPress")
+    except (ImportError, RuntimeError, OSError):
+        return False
+
+
 def eviction_ratio(retention_ratio: float) -> float:
     if retention_ratio not in SUPPORTED_RETENTION_RATIOS:
         raise ValueError(f"Retention must be one of {SUPPORTED_RETENTION_RATIOS}")
