@@ -1,9 +1,9 @@
 import React from 'react';
 import { createRoot } from 'react-dom/client';
-import { CartesianGrid, Legend, Line, LineChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
 import './style.css';
 
 type AnyRecord = Record<string, any>;
+const PerformanceCharts = React.lazy(() => import('./PerformanceCharts'));
 const bytes = (n: unknown) => {
   if (typeof n !== 'number') return '—';
   const units = ['B', 'KB', 'MB', 'GB', 'TB'];
@@ -118,7 +118,7 @@ function App() {
     <section className="panel"><div><span className="eyebrow">EXPERIMENTS</span><h2>Saved measured results</h2></div>
       {experiments.length === 0 ? <div className="empty">No model benchmarks recorded yet. Results appear here after a run; estimates and simulations are kept separate.</div> : experiments.map((exp, i) => <div className="experiment" key={exp.benchmark_id ?? i}><div><strong>{exp.model_id}</strong><small>{exp.method} · {new Date(exp.started_at).toLocaleString()}</small></div><div className="result-rows">{(exp.context_results ?? []).map((row: AnyRecord) => <span key={row.requested_context_tokens}>{row.requested_context_tokens} requested / {row.mean_actual_prompt_tokens} actual tokens · {row.exact_retrieval_accuracy * 100}% retrieval · {row.mean_end_to_end_seconds.toFixed(2)} s</span>)}</div></div>)}
     </section>
-    {chartData.length > 0 && <section className="panel"><div><span className="eyebrow">MEASURED PERFORMANCE</span><h2>Throughput and retrieval versus actual prompt size</h2></div><div className="chart"><ResponsiveContainer width="100%" height="100%"><LineChart data={chartData}><CartesianGrid stroke="#23313e"/><XAxis dataKey="context" stroke="#8290a0"/><YAxis yAxisId="left" stroke="#62e6b4"/><YAxis yAxisId="right" orientation="right" domain={[0,100]} stroke="#8c9bec"/><Tooltip contentStyle={{background:'#111923',border:'1px solid #2a3948'}}/><Legend/><Line yAxisId="left" type="monotone" dataKey="throughput" name="output tokens/s" stroke="#62e6b4"/><Line yAxisId="right" type="monotone" dataKey="accuracy" name="exact retrieval %" stroke="#8c9bec"/></LineChart></ResponsiveContainer></div></section>}
+    {chartData.length > 0 && <React.Suspense fallback={<section className="panel"><div className="chart">Loading measured charts…</div></section>}><PerformanceCharts data={chartData} /></React.Suspense>}
     <footer>MemFlow AI <span>· Simulator outputs are labeled. Measured results are stored in SQLite.</span></footer>
   </main>;
 }

@@ -9,6 +9,7 @@
 - Exposed expected output length in the research dashboard so AMC can plan for the requested decode budget.
 - Split research preflight into full-context construction and retained-cache decode peaks, aligning runtime admission with the adaptive route.
 - Added a mocked KVPress handoff test for one shared context and a multi-question batch; upstream model behavior is still unverified.
+- Lazy-loaded benchmark charts to reduce the dashboard's initial JavaScript bundle.
 - Expanded controller, scheduler, and full-cache fallback tests.
 
 ## 0.1.0 — 2026-12-10
