@@ -2,7 +2,7 @@
 
 MemFlow is a research-oriented inference engineering project for memory-aware LLM inference over repeated questions about shared context. It combines a prefill-safe adaptive cache router with upstream full-cache, KVzip, and RestoreKV paths, along with hardware discovery, an explicitly labeled interconnect simulator, a measured-data linear predictor, a localhost API, and an engineering dashboard.
 
-**Research status:** the optional `research-kvpress` path calls NVIDIA KVPress 0.5.5's genuine `KVzipPress` and `RestoreKVPress`; it does not reimplement either paper. The local machine lacks that stack and model adapters, so the research calls have not been executed here. Requested logical budget is reported separately from backing tensor bytes. No research benchmark or quality result has been fabricated.
+**Research status:** the optional `research-kvpress` path calls NVIDIA KVPress 0.5.5's genuine `KVzipPress` and `RestoreKVPress`; it does not reimplement either paper. A reproducible CPU smoke script runs KVzip on a randomly initialized tiny Llama without downloading model weights. This verifies the upstream call path, not answer quality or RestoreKV adapter behavior. KVPress 0.5.5 masks evicted positions but retains the original K/V tensors, so MemFlow reports measured tensor bytes and does not claim physical memory savings from a retention ratio. No research benchmark or quality result has been fabricated.
 
 ## Quick start
 
@@ -20,6 +20,46 @@ Open `http://127.0.0.1:8000/docs` for API docs. For the optional Transformers ba
 The dashboard lives in `frontend/`; run `npm ci` then `npm run dev` there. It displays live host values, loads a model on demand, runs full-cache retrieval benchmarks, and submits multi-question adaptive/KVzip/RestoreKV batches. Users can set the expected output length and optional AMC memory cap, both of which affect adaptive planning. Adaptive mode only spends a memory-savings budget on a backend with validated physical K/V compaction. KVPress 0.5.5 does not shrink its reference cache tensors, so it chooses full cache when the full peak fits and rejects otherwise. `package-lock.json` pins the full dependency graph for repeatable installs.
 
 For a separate NVIDIA KVPress research environment, use Python 3.11 on a Linux CUDA host and run `scripts/setup_kvpress_cuda.sh`. It installs the pinned PyTorch 2.8 CUDA 12.8 wheel, KVPress 0.5.5 and the API, then checks the runtime without downloading model weights. The current KVPress RestoreKV adapters support Qwen3-8B and Llama-3.1-8B-Instruct; Qwen3-4B's paper checkpoint uses the authors' separate standalone environment and is not a drop-in KVPress adapter.
+
+To rerun the real KVPress CPU integration smoke without model weights, create a separate environment because the research extra uses a different Transformers range:
+
+```sh
+python3 -m venv .venv-kvpress
+source .venv-kvpress/bin/activate
+pip install -e '.[research-kvpress]'
+python scripts/smoke_kvpress_cpu.py
+```
+
+To run the API with a small pretrained model on a Mac, install Python 3.13, then use the normal inference environment (do not install the KVPress extra into it):
+
+```sh
+python3.13 -m venv .venv
+source .venv/bin/activate
+pip install -e '.[api,inference]'
+memflow serve
+```
+
+In another terminal, load Qwen3-0.6B, create a shared context, and ask two questions. The first request downloads the model weights from Hugging Face:
+
+```sh
+curl -sS http://127.0.0.1:8000/api/v1/models/load \
+  -H 'Content-Type: application/json' \
+  -d '{"model_id":"Qwen/Qwen3-0.6B","device":"auto"}'
+
+curl -sS http://127.0.0.1:8000/api/v1/contexts \
+  -H 'Content-Type: application/json' \
+  -d '{"text":"MemFlow checks the full context and future output against available memory before inference.","owner":"local"}'
+```
+
+Copy `context_id` from the second response into this request:
+
+```sh
+curl -sS http://127.0.0.1:8000/api/v1/cache/optimise \
+  -H 'Content-Type: application/json' \
+  -d '{"context_id":"PASTE_CONTEXT_ID","owner":"local","questions":["What does MemFlow check before inference?","How many questions can share the context?"],"method":"adaptive","max_new_tokens":64}'
+```
+
+On the local KVPress 0.5.5 reference path, adaptive mode will use full cache if its budget fits and reject if it does not; explicit KVzip/RestoreKV calls are research runs and are also preflighted as full physical-cache allocations.
 
 ## Design
 
