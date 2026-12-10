@@ -1,5 +1,7 @@
 import unittest
 import tempfile
+import sys
+import types
 from contextlib import nullcontext
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -326,6 +328,52 @@ class CoreTests(unittest.TestCase):
         self.assertEqual(len(prompts), 2)
         self.assertIn("re-prefills", result["memory_semantics"])
         self.assertEqual(result["reference_cache_tensor_bytes"], None)
+
+    def test_answer_many_hands_one_context_and_question_batch_to_kvpress(self):
+        from memflow.engine import TransformersEngine
+
+        class DynamicCache:
+            layers = []
+
+        class FakePipeline:
+            calls = []
+
+            def __init__(self, model, tokenizer):
+                self.model, self.tokenizer = model, tokenizer
+
+            def __call__(self, **kwargs):
+                self.calls.append(kwargs)
+                tensor = FakeTensor((1, 2, 3, 32))
+                kwargs["cache"].layers = [SimpleNamespace(keys=tensor, values=tensor)]
+                return {"answers": ["a1", "a2"]}
+
+        fake_kvpress = types.ModuleType("kvpress")
+        fake_kvpress.__path__ = []
+        pipeline_module = types.ModuleType("kvpress.pipeline")
+        pipeline_module.KVPressTextGenerationPipeline = FakePipeline
+        fake_transformers = types.ModuleType("transformers")
+        fake_transformers.DynamicCache = DynamicCache
+        engine = object.__new__(TransformersEngine)
+        engine.model_id = "test/tiny"
+        engine.tokenizer = FakeTokenizer()
+        engine.model = FakeGenerativeModel()
+        FakePipeline.calls.clear()
+        press = object()
+        with patch.dict(sys.modules, {"kvpress": fake_kvpress,
+                                     "kvpress.pipeline": pipeline_module,
+                                     "transformers": fake_transformers}), \
+             patch("memflow.research.make_kvpress", return_value=press), \
+             patch("memflow.benchmarks._available_memory_bytes", return_value=4 * 1024**3):
+            result = engine.answer_many("shared context", ["first question", "second question"],
+                                        method="kvzip", retention_ratio=0.5,
+                                        max_new_tokens=8)
+        self.assertEqual(result["answers"], ["a1", "a2"])
+        self.assertEqual(result["queries_answered"], 2)
+        self.assertEqual(len(FakePipeline.calls), 1)
+        self.assertEqual(FakePipeline.calls[0]["context"], "shared context")
+        self.assertEqual(FakePipeline.calls[0]["questions"], ["first question", "second question"])
+        self.assertIs(FakePipeline.calls[0]["press"], press)
+        self.assertEqual(result["reference_cache_tensor_bytes"], 2 * 1 * 2 * 3 * 32 * 2)
 
     def test_profile_generate_separates_prefill_and_decode_forward_time(self):
         from memflow.engine import TransformersEngine
