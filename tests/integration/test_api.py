@@ -71,7 +71,7 @@ class ApiIntegrationTests(unittest.TestCase):
             "layers": 2, "kv_heads": 2, "head_dim": 32,
             "tokens": 100, "bytes_per_element": 2})
         self.assertEqual(estimate.status_code, 200)
-        self.assertEqual(estimate.json()["estimated_kv_bytes"], 102_400)
+        self.assertEqual(estimate.json()["estimated_kv_bytes"], 51_200)
         self.assertFalse(estimate.json()["measured"])
 
         simulation = self.client.post("/api/v1/simulate", json={

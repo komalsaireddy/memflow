@@ -27,11 +27,6 @@ class FakeTensor:
         return 2
 
 
-class FakeTokenizer:
-    def __call__(self, text, add_special_tokens=False):
-        return {"input_ids": text.split()}
-
-
 class FakeParameter:
     device = SimpleNamespace(type="cpu")
 
