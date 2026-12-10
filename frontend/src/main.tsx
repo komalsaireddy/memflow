@@ -20,8 +20,9 @@ function App() {
   const [contextLengths, setContextLengths] = React.useState('512,1024,2048');
   const [contextText, setContextText] = React.useState('');
   const [questionsText, setQuestionsText] = React.useState('');
-  const [researchMethod, setResearchMethod] = React.useState<'kvzip'|'restorekv'>('kvzip');
+  const [researchMethod, setResearchMethod] = React.useState<'adaptive'|'kvzip'|'restorekv'>('adaptive');
   const [retention, setRetention] = React.useState('0.25');
+  const [memoryBudgetGiB, setMemoryBudgetGiB] = React.useState('');
   const [researchResult, setResearchResult] = React.useState<AnyRecord|null>(null);
   const [repeats, setRepeats] = React.useState(2);
   const [busy, setBusy] = React.useState(false);
@@ -74,16 +75,24 @@ function App() {
 
   async function runResearch(event: React.FormEvent) {
     event.preventDefault(); setBusy(true); setNotice('Constructing the query-agnostic cache and answering the question batch…');
+    let contextId = '';
     try {
       const created = await fetch('/api/v1/contexts', {method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({text:contextText,owner:'local-user'})});
       const context = await created.json();
       if (!created.ok) throw new Error(context.detail?.message ?? 'Could not create context');
-      const response = await fetch('/api/v1/cache/optimise', {method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({context_id:context.context_id,owner:'local-user',questions:questionsText.split('\n').map(q=>q.trim()).filter(Boolean),method:researchMethod,retention_ratio:Number(retention),max_new_tokens:128})});
+      contextId = context.context_id;
+      const budget = Number(memoryBudgetGiB);
+      const response = await fetch('/api/v1/cache/optimise', {method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({context_id:context.context_id,owner:'local-user',questions:questionsText.split('\n').map(q=>q.trim()).filter(Boolean),method:researchMethod,retention_ratio:Number(retention),memory_budget_bytes:Number.isFinite(budget) && budget>0 ? Math.floor(budget*1024**3) : null,max_new_tokens:128})});
       const data = await response.json();
       if (!response.ok) throw new Error(data.detail?.message ?? 'Research inference failed');
-      setResearchResult(data); setNotice(`Completed ${data.queries_answered} queries after one context prefill.`);
+      setResearchResult(data); setNotice(data.adaptive_decision
+        ? `AMC selected ${data.method} at ${Number(data.retention_ratio)*100}% retention; answered ${data.queries_answered} questions.`
+        : `Completed ${data.queries_answered} queries after one context prefill.`);
     } catch (e) { setNotice(e instanceof Error ? e.message : 'Research inference failed'); }
-    finally { setBusy(false); }
+    finally {
+      if (contextId) await fetch(`/api/v1/contexts/${contextId}?owner=local-user`, {method:'DELETE'}).catch(()=>{});
+      setBusy(false);
+    }
   }
 
   return <main>
@@ -101,9 +110,9 @@ function App() {
       {notice && <div className="notice">{notice}</div>}
     </section>
     <section className="panel"><div><span className="eyebrow">RESEARCH METHODS</span><h2>Compression backends</h2></div><p>The query interface calls NVIDIA KVPress directly. RestoreKV loads only its published adapter for a supported model. No unrelated pruning substitute is enabled.</p><div className="chips"><span>KVzip · {backendStatus.kvzip ?? 'checking'}</span><span>RestoreKV · {backendStatus.restorekv ?? 'checking'}</span><span>Full-cache baseline · available</span></div></section>
-    <section className="panel"><div><span className="eyebrow">QUERY AGNOSTIC CACHE</span><h2>Ask multiple questions from one prefill</h2></div><p>This uses the upstream KVPress implementation when the separate research environment is installed. RestoreKV currently requires Qwen3-8B or Llama-3.1-8B-Instruct. Tensor bytes are reported separately from the requested logical budget.</p>
-      <form onSubmit={runResearch} className="research-form"><label>Shared document<textarea value={contextText} onChange={e=>setContextText(e.target.value)} rows={6} required /></label><label>Questions, one per line<textarea value={questionsText} onChange={e=>setQuestionsText(e.target.value)} rows={4} placeholder="What does the document say?" required /></label><div className="controls"><label>Method<select value={researchMethod} onChange={e=>setResearchMethod(e.target.value as 'kvzip'|'restorekv')}><option value="kvzip">KVzip</option><option value="restorekv">RestoreKV</option></select></label><label>Retained budget<select value={retention} onChange={e=>setRetention(e.target.value)}>{['0.5','0.4','0.25','0.2','0.1','0.05'].map(x=><option key={x} value={x}>{Number(x)*100}%</option>)}</select></label><button disabled={busy || !loadedModel}>Compress and answer</button></div></form>
-      {researchResult && <div className="research-output"><strong>{researchResult.method} · requested {Number(researchResult.retention_ratio)*100}% logical cache budget</strong><small>{researchResult.context_tokens} context tokens · {bytes(researchResult.original_logical_cache_bytes)} original logical · {bytes(researchResult.reference_cache_tensor_bytes)} reference tensor bytes</small>{(researchResult.answers ?? []).map((answer:string,i:number)=><p key={i}><b>Q{i+1}.</b> {questionsText.split('\n').filter(Boolean)[i]}<br/><b>A.</b> {answer}</p>)}</div>}
+    <section className="panel"><div><span className="eyebrow">QUERY AGNOSTIC CACHE</span><h2>Ask multiple questions from one prefill</h2></div><p>Adaptive mode checks available memory and the estimated full-context prefill peak before choosing a backend and retention ratio. It needs the separate KVPress research environment. RestoreKV currently requires Qwen3-8B or Llama-3.1-8B-Instruct. Tensor bytes are reported separately from the requested logical budget.</p>
+      <form onSubmit={runResearch} className="research-form"><label>Shared document<textarea value={contextText} onChange={e=>setContextText(e.target.value)} rows={6} required /></label><label>Questions, one per line<textarea value={questionsText} onChange={e=>setQuestionsText(e.target.value)} rows={4} placeholder="What does the document say?" required /></label><div className="controls"><label>Mode<select value={researchMethod} onChange={e=>setResearchMethod(e.target.value as 'adaptive'|'kvzip'|'restorekv')}><option value="adaptive">Adaptive (AMC)</option><option value="kvzip">KVzip</option><option value="restorekv">RestoreKV</option></select></label><label>Retained budget<select value={retention} disabled={researchMethod==='adaptive'} onChange={e=>setRetention(e.target.value)}>{['1','0.5','0.4','0.25','0.2','0.1','0.05'].map(x=><option key={x} value={x}>{Number(x)*100}%</option>)}</select></label><label>Optional AMC memory cap (GiB)<input type="number" min="0.1" step="0.1" placeholder="Use available memory" disabled={researchMethod!=='adaptive'} value={memoryBudgetGiB} onChange={e=>setMemoryBudgetGiB(e.target.value)} /></label><button disabled={busy || !loadedModel}>Choose cache and answer</button></div></form>
+      {researchResult && <div className="research-output"><strong>{researchResult.method} · {researchResult.adaptive_decision ? 'AMC selected' : 'manual'} · {Number(researchResult.retention_ratio)*100}% retention</strong><small>{researchResult.adaptive_decision && `Estimated prefill peak ${bytes(researchResult.adaptive_decision.estimated_prefill_peak_bytes)} of ${bytes(researchResult.adaptive_decision.available_bytes)} available · ${researchResult.adaptive_decision.reason} · `}{researchResult.cache_reuse} · {researchResult.context_tokens} context tokens · {bytes(researchResult.original_logical_cache_bytes)} original logical · {bytes(researchResult.reference_cache_tensor_bytes)} reference tensor bytes</small>{(researchResult.answers ?? []).map((answer:string,i:number)=><p key={i}><b>Q{i+1}.</b> {questionsText.split('\n').filter(Boolean)[i]}<br/><b>A.</b> {answer}</p>)}</div>}
     </section>
     <section className="panel"><div><span className="eyebrow">EXPERIMENTS</span><h2>Saved measured results</h2></div>
       {experiments.length === 0 ? <div className="empty">No model benchmarks recorded yet. Results appear here after a run; estimates and simulations are kept separate.</div> : experiments.map((exp, i) => <div className="experiment" key={exp.benchmark_id ?? i}><div><strong>{exp.model_id}</strong><small>{exp.method} · {new Date(exp.started_at).toLocaleString()}</small></div><div className="result-rows">{(exp.context_results ?? []).map((row: AnyRecord) => <span key={row.requested_context_tokens}>{row.requested_context_tokens} requested / {row.mean_actual_prompt_tokens} actual tokens · {row.exact_retrieval_accuracy * 100}% retrieval · {row.mean_end_to_end_seconds.toFixed(2)} s</span>)}</div></div>)}

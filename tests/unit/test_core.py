@@ -9,6 +9,7 @@ from memflow.simulation import Link, transfer_estimate
 from memflow.store import BenchmarkStore
 from memflow.scheduler import RequestScheduler
 from memflow.research import eviction_ratio
+from memflow.orchestration import plan_adaptive_cache
 
 
 class FakeTensor:
@@ -19,6 +20,16 @@ class FakeTensor:
     def numel(self):
         return __import__("math").prod(self.shape)
 
+    def element_size(self):
+        return 2
+
+
+class FakeTokenizer:
+    def __call__(self, text, add_special_tokens=False):
+        return {"input_ids": text.split()}
+
+
+class FakeParameter:
     def element_size(self):
         return 2
 
@@ -111,13 +122,86 @@ class CoreTests(unittest.TestCase):
         lease.release()
         second = scheduler.try_reserve()
         self.assertIsNotNone(second)
+        self.assertEqual(scheduler.active_count, 1)
         second.release()
+        self.assertEqual(scheduler.active_count, 0)
 
     def test_research_retention_maps_to_upstream_eviction_semantics(self):
         self.assertEqual(eviction_ratio(0.5), 0.5)
         self.assertEqual(eviction_ratio(0.05), 0.95)
         with self.assertRaises(ValueError):
             eviction_ratio(0.3)
+
+    def test_adaptive_plan_routes_by_memory_and_backend_support(self):
+        config = CacheConfig(32, 32, 128, 2)
+        plenty = plan_adaptive_cache(
+            config, context_tokens=100, max_question_tokens=12, max_new_tokens=128,
+            available_bytes=16 * 1024**3, restore_supported=True,
+        )
+        self.assertTrue(plenty.admitted)
+        self.assertEqual(plenty.method, "full_cache")
+        pressured = plan_adaptive_cache(
+            config, context_tokens=100, max_question_tokens=12, max_new_tokens=4096,
+            available_bytes=1_600_000_000, restore_supported=True,
+        )
+        self.assertTrue(pressured.admitted)
+        self.assertEqual(pressured.method, "restorekv")
+        self.assertEqual(pressured.retention_ratio, 0.25)
+        restore_over_budget = plan_adaptive_cache(
+            config, context_tokens=100, max_question_tokens=12, max_new_tokens=4096,
+            available_bytes=1_500_000_000, restore_supported=True,
+        )
+        self.assertTrue(restore_over_budget.admitted)
+        self.assertEqual(restore_over_budget.method, "kvzip")
+        self.assertIn("RestoreKV reserve did not fit", restore_over_budget.reason)
+        unavailable = plan_adaptive_cache(
+            config, context_tokens=100, max_question_tokens=12, max_new_tokens=4096,
+            available_bytes=1_600_000_000, restore_supported=False,
+        )
+        self.assertTrue(unavailable.admitted)
+        self.assertEqual(unavailable.method, "kvzip")
+
+    def test_adaptive_plan_rejects_when_prefill_headroom_is_insufficient(self):
+        result = plan_adaptive_cache(
+            CacheConfig(32, 8, 128, 2), context_tokens=8192, max_new_tokens=512,
+            available_bytes=1 * 1024**3, restore_supported=True,
+        )
+        self.assertFalse(result.admitted)
+        self.assertEqual(result.method, "reject")
+
+    def test_adaptive_plan_accounts_for_question_tokens_and_concurrency(self):
+        config = CacheConfig(32, 8, 128, 2)
+        one = plan_adaptive_cache(
+            config, context_tokens=1024, max_question_tokens=32, max_new_tokens=128,
+            available_bytes=8 * 1024**3, restore_supported=False,
+        )
+        concurrent = plan_adaptive_cache(
+            config, context_tokens=1024, max_question_tokens=512, max_new_tokens=128,
+            available_bytes=8 * 1024**3, restore_supported=False, concurrent_requests=2,
+        )
+        self.assertEqual(one.estimated_prefill_tokens, 1056)
+        self.assertEqual(concurrent.estimated_prefill_tokens, 1536)
+        self.assertGreater(concurrent.estimated_prefill_peak_bytes,
+                           one.estimated_prefill_peak_bytes)
+
+    def test_transformers_fallback_reprefills_each_question_without_kvpress(self):
+        from memflow.engine import TransformersEngine
+        engine = object.__new__(TransformersEngine)
+        engine.model_id = "test/tiny"
+        engine.tokenizer = FakeTokenizer()
+        engine.model = SimpleNamespace(
+            config=SimpleNamespace(num_hidden_layers=2, num_key_value_heads=2,
+                                   num_attention_heads=2, hidden_size=64),
+            parameters=lambda: iter([FakeParameter()]),
+        )
+        prompts = []
+        engine.generate = lambda prompt, max_new_tokens=128: prompts.append(prompt) or {"text": "ok"}
+        result = engine.answer_many("doc words", ["question one", "question two"],
+                                    method="full_cache", max_new_tokens=8)
+        self.assertEqual(result["answers"], ["ok", "ok"])
+        self.assertEqual(len(prompts), 2)
+        self.assertIn("re-prefills", result["memory_semantics"])
+        self.assertEqual(result["reference_cache_tensor_bytes"], None)
 
 
 if __name__ == "__main__":

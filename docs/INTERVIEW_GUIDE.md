@@ -4,7 +4,7 @@
 
 An LLM stores attention keys and values for earlier tokens so it can answer without re-reading the whole prompt. Those tensors can consume substantial memory. MemFlow estimates their size and checks whether a request's full prompt processing will fit before suggesting a final cache budget. The important distinction is that a small compressed cache does not make the initial full-context processing free.
 
-The current software calls the published KVPress `KVzipPress` and `RestoreKVPress` integration when its separate dependency environment and supported adapters are installed. Those runtime calls have not yet been validated in this checkout. The AMC implements prefill-aware admission and returns a budget decision, but its decision is not yet applied to the KVPress path. Learned restoration is supplied by upstream adapters rather than implemented or trained here.
+The current software calls the published KVPress `KVzipPress` and `RestoreKVPress` integration when its separate dependency environment and supported adapters are installed. The adaptive route estimates available memory, full-context prefill, question and output tokens, then applies a backend and retention decision before the KVPress query batch. Its reserve factors are analytical and runtime calls have not yet been validated in this checkout. Learned restoration is supplied by upstream adapters rather than implemented or trained here.
 
 ## Questions to prepare for
 

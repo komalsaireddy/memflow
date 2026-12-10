@@ -2,7 +2,7 @@
 
 ## Local development host
 
-Apple Silicon M5 MacBook Air, 16 GB unified memory, Python 3.14.7. No NVIDIA GPU. In the inspected environment, Torch, Transformers, FastAPI, NumPy, pytest and scikit-learn were absent. The dependency-free estimator/controller/simulator can run with Python 3.11+. MPS support depends on the selected PyTorch/model kernels and has not been verified here. Network DNS restrictions also prevented npm dependency resolution, so the dashboard build could not be checked locally.
+Apple Silicon M5 MacBook Air, 16 GB unified memory, Python 3.14.7. No NVIDIA GPU. In the inspected environment, Torch, Transformers, FastAPI, NumPy, pytest and scikit-learn were absent. The dependency-free estimator/controller/simulator can run with Python 3.11+. The engine now selects PyTorch MPS when available and defaults to float16 there, but this path has not been run in this checkout. MPS does not execute RestoreKV's CUDA gather extension. Network DNS restrictions also prevented npm dependency resolution, so the dashboard build could not be checked locally.
 
 ## RestoreKV research profile
 

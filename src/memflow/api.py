@@ -8,6 +8,9 @@ from threading import Event
 from typing import Literal
 from .hardware import discover_hardware
 from .scheduler import RequestScheduler
+from .orchestration import plan_adaptive_cache
+from .cache import config_from_hf
+from .research import SUPPORTED_RESTOREKV_KVPRESS_MODELS
 
 try:
     from fastapi import FastAPI, HTTPException, Request
@@ -31,7 +34,7 @@ class ContextInput(BaseModel):
 
 class ModelInput(BaseModel):
     model_id: str = Field(min_length=1, max_length=256)
-    device: str = "auto"
+    device: Literal["auto", "cpu", "mps", "cuda"] = "auto"
 
 
 class GenerateInput(BaseModel):
@@ -46,10 +49,12 @@ class GenerateInput(BaseModel):
 
 class MultiQuestionInput(BaseModel):
     questions: list[str] = Field(min_length=1, max_length=32)
-    method: Literal["kvzip", "restorekv"] = "kvzip"
+    method: Literal["adaptive", "kvzip", "restorekv"] = "adaptive"
     retention_ratio: float = Field(default=0.25, ge=0.05, le=1.0)
     max_new_tokens: int = Field(default=128, ge=1, le=4096)
     restorekv_plus: bool = False
+    memory_budget_bytes: int | None = Field(default=None, gt=0)
+    safety_margin: float = Field(default=0.15, ge=0.0, lt=1.0)
 
 
 class OptimizeInput(MultiQuestionInput):
@@ -269,14 +274,48 @@ def answer_context(request: OptimizeInput):
     if reservation is None:
         raise HTTPException(429, detail={"code": "inference_capacity_reached", "message": "Request was not admitted; retry later."})
     try:
-        result = engine.answer_many(item["text"], request.questions, request.method,
-                                    request.retention_ratio, request.max_new_tokens,
+        method = request.method
+        retention_ratio = request.retention_ratio
+        adaptive_decision = None
+        if method == "adaptive":
+            from .benchmarks import _available_memory_bytes
+            available = _available_memory_bytes(engine)
+            if available is None:
+                raise MemoryError("Cannot determine available memory for adaptive admission")
+            context_tokens = len(engine.tokenizer(item["text"], add_special_tokens=False)["input_ids"])
+            max_question_tokens = 128 + max(
+                len(engine.tokenizer(question, add_special_tokens=False)["input_ids"])
+                for question in request.questions
+            )
+            parameter = next(engine.model.parameters())
+            cache_config = config_from_hf(engine.model.config, int(parameter.element_size()))
+            model_name = engine.model_id.rstrip("/").split("/")[-1]
+            adaptive_plan = plan_adaptive_cache(
+                cache_config,
+                context_tokens=context_tokens,
+                max_question_tokens=max_question_tokens,
+                max_new_tokens=request.max_new_tokens,
+                available_bytes=available,
+                restore_supported=model_name in SUPPORTED_RESTOREKV_KVPRESS_MODELS,
+                user_budget_bytes=request.memory_budget_bytes,
+                safety_margin=request.safety_margin,
+                concurrent_requests=scheduler.active_count,
+            )
+            adaptive_decision = adaptive_plan.as_dict()
+            if not adaptive_plan.admitted:
+                raise MemoryError(adaptive_plan.reason)
+            method = adaptive_plan.method
+            retention_ratio = adaptive_plan.retention_ratio
+        result = engine.answer_many(item["text"], request.questions, method,
+                                    retention_ratio, request.max_new_tokens,
                                     request.restorekv_plus)
         item["last_cache_stats"] = {key: result[key] for key in (
             "retention_ratio", "context_tokens", "original_logical_cache_bytes",
             "reference_cache_tensor_bytes", "requested_logical_budget_bytes", "memory_semantics")}
         result["context_id"] = request.context_id
-        result["cache_reuse"] = "one context prefill shared by the supplied questions in this call"
+        if adaptive_decision is not None:
+            result["adaptive_decision"] = adaptive_decision
+        result.setdefault("cache_reuse", "one context prefill shared by the supplied questions in this call")
         return result
     except MemoryError as exc:
         raise HTTPException(507, detail={"code": "insufficient_memory", "message": str(exc)}) from exc

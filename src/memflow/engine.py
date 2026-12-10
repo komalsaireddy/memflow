@@ -11,9 +11,30 @@ class TransformersEngine:
         self.torch = torch
         self.model_id = model_id
         self.tokenizer = AutoTokenizer.from_pretrained(model_id)
+        mps_backend = getattr(getattr(torch, "backends", None), "mps", None)
+        if device == "auto":
+            if torch.cuda.is_available():
+                target_device = "cuda"
+            elif mps_backend is not None and mps_backend.is_available():
+                target_device = "mps"
+            else:
+                target_device = "cpu"
+        else:
+            target_device = device
+        if target_device.startswith("cuda") and not torch.cuda.is_available():
+            raise RuntimeError("CUDA was requested but no CUDA device is available")
+        if target_device == "mps" and (mps_backend is None or not mps_backend.is_available()):
+            raise RuntimeError("MPS was requested but this PyTorch build has no available MPS device")
         model_dtype = getattr(torch, dtype) if dtype not in ("auto", "") else "auto"
-        self.model = AutoModelForCausalLM.from_pretrained(model_id, torch_dtype=model_dtype,
-                                                           device_map=device)
+        if target_device == "mps" and model_dtype == "auto":
+            model_dtype = torch.float16
+        load_kwargs = {"torch_dtype": model_dtype}
+        if target_device.startswith("cuda"):
+            load_kwargs["device_map"] = "auto" if target_device == "cuda" else {"": target_device}
+        self.model = AutoModelForCausalLM.from_pretrained(model_id, **load_kwargs)
+        if not target_device.startswith("cuda"):
+            self.model.to(target_device)
+        self.device = target_device
         self.model.eval()
 
     def generate(self, prompt: str, max_new_tokens: int = 128, **kwargs) -> dict:
@@ -87,6 +108,10 @@ class TransformersEngine:
             from kvpress.pipeline import KVPressTextGenerationPipeline
             from transformers import DynamicCache
         except ImportError as exc:
+            if method == "full_cache":
+                return self._answer_many_full_cache_recompute(
+                    context, questions, max_new_tokens
+                )
             raise RuntimeError("Install the separate 'research-kvpress' extra for KV cache research") from exc
         from .research import make_kvpress
         press = make_kvpress(method, retention_ratio, self.model_id, restorekv_plus)
@@ -126,3 +151,39 @@ class TransformersEngine:
                     "No physical reduction is claimed unless measured tensor storage confirms it.",
                 "memory_preflight": memory_plan,
                 "restorekv_adapter": getattr(press, "restore_model_name", None) if press else None}
+
+    def _answer_many_full_cache_recompute(self, context: str, questions: list[str],
+                                          max_new_tokens: int) -> dict:
+        """Portable full-cache fallback when the optional KVPress package is absent."""
+        import time
+        from .cache import config_from_hf, estimate_kv_bytes
+
+        context_tokens = len(self.tokenizer(context, add_special_tokens=False)["input_ids"])
+        answers = []
+        started = time.perf_counter()
+        for question in questions:
+            answer = self.generate(f"{context}\n\n{question}", max_new_tokens=max_new_tokens)
+            answers.append(answer["text"])
+        elapsed = time.perf_counter() - started
+        parameter = next(self.model.parameters())
+        config = config_from_hf(self.model.config, int(parameter.element_size()))
+        logical_bytes = estimate_kv_bytes(config, context_tokens, 1)
+        return {
+            "answers": answers,
+            "model_id": self.model_id,
+            "method": "full_cache",
+            "retention_ratio": 1.0,
+            "compression_ratio": 0.0,
+            "queries_answered": len(answers),
+            "context_tokens": context_tokens,
+            "batch_end_to_end_seconds": elapsed,
+            "original_logical_cache_bytes": logical_bytes,
+            "reference_cache_tensor_bytes": None,
+            "reference_cache_tensor_shapes": [],
+            "requested_logical_budget_bytes": logical_bytes,
+            "memory_semantics": "Full-cache Transformers fallback. Each question re-prefills the context; "
+                "no shared cache tensor or physical compression is reported.",
+            "cache_reuse": "context prefilling repeated independently for each question",
+            "memory_preflight": "checked separately before every question",
+            "restorekv_adapter": None,
+        }

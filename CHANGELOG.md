@@ -1,8 +1,15 @@
 # Changelog
 
+## Unreleased
+
+- Connected prefill-safe adaptive cache planning to multi-question inference and added measured decision details to the dashboard.
+- Added concurrent-request and longest-question headroom to planning, with a KVzip fallback if RestoreKV's estimated reserve does not fit.
+- Added an optional Transformers full-cache multi-question fallback and explicit CPU/CUDA/MPS device selection.
+- Expanded controller, scheduler, and full-cache fallback tests.
+
 ## 0.1.0 — 2026-12-10
 
 - Initial memory sizing, prefill-aware admission controller, empirical linear predictor, resource discovery and isolated fabric simulator.
 - Optional full-cache Transformers baseline and localhost API.
 - Dashboard with actual host values and empty benchmark state.
-- RestoreKV/KVzip explicitly marked unimplemented pending compatible upstream integration and research hardware.
+- Optional KVzip and RestoreKV upstream KVPress integration added after the initial implementation.
