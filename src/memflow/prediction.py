@@ -2,7 +2,7 @@
 
 from dataclasses import dataclass
 import json
-from math import sqrt
+from math import isfinite, sqrt
 from pathlib import Path
 from typing import Sequence
 
@@ -37,6 +37,13 @@ class LinearRegressor:
         width = len(features[0])
         if width == 0 or any(len(row) != width for row in features):
             raise ValueError("Feature rows must have equal, nonzero width")
+        try:
+            finite_values = all(isfinite(float(value)) for row in features for value in row)
+            finite_targets = all(isfinite(float(value)) for value in targets)
+        except (TypeError, ValueError, OverflowError) as exc:
+            raise ValueError("Training features and targets must be finite numbers") from exc
+        if not finite_values or not finite_targets:
+            raise ValueError("Training features and targets must be finite numbers")
         means = [sum(row[i] for row in features)/len(features) for i in range(width)]
         scales = []
         for i, mean in enumerate(means):
@@ -57,6 +64,8 @@ class LinearRegressor:
                     grad[i] += error*x
             scale = self.learning_rate / len(features)
             weights = [w - scale*g for w, g in zip(weights, grad)]
+        if not all(isfinite(value) for value in weights):
+            raise ValueError("Training diverged to non-finite model weights")
         self.weights = weights
         self.feature_means, self.feature_scales = means, scales
         self.target_mean, self.target_scale = target_mean, target_scale
@@ -67,6 +76,8 @@ class LinearRegressor:
             raise RuntimeError("Predictor has not been trained")
         if len(features) + 1 != len(self.weights):
             raise ValueError("Feature width differs from trained model")
+        if not all(isfinite(float(value)) for value in features):
+            raise ValueError("Prediction features must be finite numbers")
         if self.feature_means is None or self.feature_scales is None:
             raise RuntimeError("Predictor normalization state is missing")
         normalized = [(x-m)/s for x, m, s in zip(features, self.feature_means, self.feature_scales)]
@@ -95,6 +106,10 @@ class LinearRegressor:
         model.target_scale = float(data["target_scale"])
         if len(model.weights) != len(model.feature_means) + 1 or len(model.feature_means) != len(model.feature_scales):
             raise ValueError("Predictor artifact has inconsistent dimensions")
+        numeric_state = (model.weights + model.feature_means + model.feature_scales
+                         + [model.target_mean, model.target_scale])
+        if not all(isfinite(value) for value in numeric_state):
+            raise ValueError("Predictor artifact contains non-finite values")
         if any(scale <= 0 for scale in model.feature_scales) or model.target_scale <= 0:
             raise ValueError("Predictor artifact contains invalid normalization scales")
         return model
@@ -103,6 +118,8 @@ class LinearRegressor:
 def regression_metrics(actual: Sequence[float], predicted: Sequence[float]) -> dict[str, float]:
     if not actual or len(actual) != len(predicted):
         raise ValueError("Actual and predicted values must be non-empty and aligned")
+    if not all(isfinite(float(value)) for value in [*actual, *predicted]):
+        raise ValueError("Metric inputs must be finite numbers")
     errors = [a-p for a, p in zip(actual, predicted)]
     return {"mae": sum(abs(e) for e in errors)/len(errors),
             "rmse": sqrt(sum(e*e for e in errors)/len(errors)),
@@ -123,8 +140,13 @@ def load_reliable_memory_predictor(model_path: str | Path,
             return None, "too few validation samples"
         learned = validation["ml"]
         analytical = validation["analytical"]
-        if (float(learned["mae"]) > float(analytical["mae"])
-                or float(learned["rmse"]) > float(analytical["rmse"])):
+        learned_errors = [float(learned[key]) for key in ("mae", "rmse")]
+        analytical_errors = [float(analytical[key]) for key in ("mae", "rmse")]
+        if (not all(isfinite(value) and value >= 0
+                    for value in learned_errors + analytical_errors)):
+            return None, "validation metrics are invalid"
+        if (learned_errors[0] > analytical_errors[0]
+                or learned_errors[1] > analytical_errors[1]):
             return None, "validation did not beat analytical baseline"
         model = LinearRegressor.load(model_path)
         if model.weights is None or len(model.weights) != len(PREDICTOR_FEATURES) + 1:

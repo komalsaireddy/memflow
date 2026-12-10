@@ -150,6 +150,8 @@ class CoreTests(unittest.TestCase):
     def test_linear_regressor_trains_and_predicts(self):
         model = LinearRegressor().fit([[1], [2], [3]], [2, 4, 6])
         self.assertAlmostEqual(model.predict([4]), 8, delta=0.2)
+        with self.assertRaisesRegex(ValueError, "finite numbers"):
+            LinearRegressor().fit([[1], [float("nan")]], [1, 2])
 
     def test_predictor_artifact_roundtrip(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -183,6 +185,12 @@ class CoreTests(unittest.TestCase):
             loaded, state = load_reliable_memory_predictor(model_path, report_path)
             self.assertIsNone(loaded)
             self.assertEqual(state, "validation did not beat analytical baseline")
+            report["validation"]["ml"]["mae"] = float("nan")
+            with open(report_path, "w") as stream:
+                json.dump(report, stream)
+            loaded, state = load_reliable_memory_predictor(model_path, report_path)
+            self.assertIsNone(loaded)
+            self.assertEqual(state, "validation metrics are invalid")
 
     def test_regression_metrics(self):
         result = regression_metrics([1, 3], [2, 1])
