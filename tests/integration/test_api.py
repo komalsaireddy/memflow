@@ -2,7 +2,9 @@
 
 import tempfile
 import unittest
+from types import SimpleNamespace
 from pathlib import Path
+from unittest.mock import patch
 
 try:
     from fastapi.testclient import TestClient
@@ -92,6 +94,56 @@ class ApiIntegrationTests(unittest.TestCase):
         response = self.client.get("/api/v1/experiments")
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.json()["experiments"], [])
+
+    def test_adaptive_query_applies_prefill_safe_route_to_engine(self):
+        class FakeParameter:
+            device = SimpleNamespace(type="cpu")
+
+            def element_size(self):
+                return 2
+
+        class FakeTokenizer:
+            def __call__(self, text, add_special_tokens=False):
+                return {"input_ids": text.split()}
+
+        class FakeModel:
+            config = SimpleNamespace(num_hidden_layers=32, num_key_value_heads=32,
+                                     num_attention_heads=32, hidden_size=4096)
+
+            def parameters(self):
+                return iter([FakeParameter()])
+
+        class FakeEngine:
+            model_id = "Qwen/Qwen3-8B"
+            model = FakeModel()
+            tokenizer = FakeTokenizer()
+            received = None
+
+            def answer_many(self, context, questions, method, retention_ratio,
+                            max_new_tokens, restorekv_plus):
+                self.received = (method, retention_ratio, max_new_tokens)
+                return {"answers": ["answer" for _ in questions], "queries_answered": len(questions),
+                        "method": method, "retention_ratio": retention_ratio,
+                        "context_tokens": 1, "original_logical_cache_bytes": 100,
+                        "reference_cache_tensor_bytes": 80,
+                        "requested_logical_budget_bytes": 25, "memory_semantics": "test"}
+
+        api.engine = FakeEngine()
+        created = self.client.post("/api/v1/contexts", json={
+            "text": "shared context", "owner": "alice"})
+        context_id = created.json()["context_id"]
+        with patch("memflow.benchmarks._available_memory_bytes", return_value=1_600_000_000), \
+             patch.dict("os.environ", {"MEMFLOW_PREDICTOR_PATH": "",
+                                       "MEMFLOW_PREDICTOR_REPORT": ""}):
+            response = self.client.post("/api/v1/cache/optimise", json={
+                "context_id": context_id, "owner": "alice", "questions": ["question"],
+                "method": "adaptive", "max_new_tokens": 4096})
+        self.assertEqual(response.status_code, 200, response.text)
+        payload = response.json()
+        self.assertEqual(payload["method"], "kvzip")
+        self.assertEqual(payload["adaptive_decision"]["method"], "kvzip")
+        self.assertEqual(api.engine.received, ("kvzip", 0.1, 4096))
+        self.assertEqual(payload["adaptive_decision"]["prediction_source"], "analytical")
 
 
 if __name__ == "__main__":
