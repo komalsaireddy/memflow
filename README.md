@@ -39,7 +39,7 @@ pip install -e '.[api,inference]'
 memflow serve
 ```
 
-In another terminal, load Qwen3-0.6B, create a shared context, and ask two questions. The first request downloads the model weights from Hugging Face:
+In another terminal, run `python scripts/demo_memflow.py` to load Qwen3-0.6B, create a shared context, ask two questions, and print the chosen route and memory explanation. The first request downloads the model weights from Hugging Face. Use `--model` or `--device` to change the defaults. To perform the calls manually instead, load the model, create a context, and send its `context_id` to the query endpoint:
 
 ```sh
 curl -sS http://127.0.0.1:8000/api/v1/models/load \
@@ -80,6 +80,7 @@ python -m pytest
 ```
 
 See [Implementation status](docs/IMPLEMENTATION_STATUS.md) for verified and outstanding requirements, and [Hardware compatibility](docs/HARDWARE_COMPATIBILITY.md) for the local environment and research profile.
+For a short talk track and demo sequence, see [Presentation guide](docs/PRESENTATION.md).
 
 ## References
 

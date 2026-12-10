@@ -15,7 +15,6 @@ def main() -> int:
     args = parser.parse_args()
     try:
         import torch
-        import kvpress
         from kvpress.presses.kvzip_press import KVzipPress
         from kvpress.presses.restorekv_press import RestoreKVPress
     except ImportError as exc:
