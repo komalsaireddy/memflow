@@ -204,7 +204,7 @@ class TransformersEngine:
 
     def answer_many(self, context: str, questions: list[str], method: str = "full_cache",
                     retention_ratio: float = 1.0, max_new_tokens: int = 128,
-                    restorekv_plus: bool = False) -> dict:
+                    restorekv_plus: bool = False, safety_margin: float = 0.15) -> dict:
         """Run upstream KVPress with one context prefill and multiple isolated questions."""
         if not questions or len(questions) > 32 or any(not q.strip() for q in questions):
             raise ValueError("Provide between 1 and 32 non-empty questions")
@@ -223,9 +223,14 @@ class TransformersEngine:
         context_tokens = len(self.tokenizer(context, add_special_tokens=False)["input_ids"])
         largest_question = max(len(self.tokenizer(q, add_special_tokens=False)["input_ids"]) for q in questions)
         from .benchmarks import _preflight
+        preflight_retention = retention_ratio if method in ("kvzip", "restorekv") else 1.0
         memory_plan = _preflight(self, context_tokens + largest_question + 128,
                                  max_new_tokens, scratch_factor=0.25,
-                                 minimum_scratch_bytes=1024 * 1024**2)
+                                 minimum_scratch_bytes=1024 * 1024**2,
+                                 retention_ratio=preflight_retention,
+                                 restore_pass_factor=0.10 if method == "restorekv" else 0.0,
+                                 minimum_restore_pass_bytes=512 * 1024**2 if method == "restorekv" else 0,
+                                 safety_margin=safety_margin)
         cache = DynamicCache()
         import time
         started = time.perf_counter()

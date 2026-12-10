@@ -344,6 +344,21 @@ class CoreTests(unittest.TestCase):
         self.assertEqual(result["decode_steps_measured"], 3)
         self.assertEqual(result["forward_calls"], 4)
 
+    def test_research_preflight_checks_full_prefill_and_retained_decode_cache(self):
+        from memflow.benchmarks import _preflight
+        engine = SimpleNamespace(model=FakeGenerativeModel())
+        with patch("memflow.benchmarks._available_memory_bytes", return_value=1_000_000):
+            with self.assertRaisesRegex(MemoryError, "Estimated inference peak"):
+                _preflight(engine, 1000, 2048, scratch_factor=0,
+                           minimum_scratch_bytes=0, safety_margin=0)
+            compressed = _preflight(engine, 1000, 2048, scratch_factor=0,
+                                    minimum_scratch_bytes=0, retention_ratio=0.25,
+                                    safety_margin=0)
+        self.assertLess(compressed["estimated_prefill_peak_bytes"], 1_000_000)
+        self.assertLess(compressed["estimated_decode_peak_bytes"], 1_000_000)
+        self.assertEqual(compressed["retained_decode_cache_bytes"],
+                         int(compressed["estimated_kv_bytes"] * 0.25))
+
 
 if __name__ == "__main__":
     unittest.main()

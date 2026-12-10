@@ -66,7 +66,10 @@ def _available_memory_bytes(engine: Any) -> int | None:
 
 
 def _preflight(engine: Any, maximum_context: int, max_new_tokens: int,
-               scratch_factor: float = 0.25, minimum_scratch_bytes: int = 512 * 1024**2) -> dict[str, int]:
+               scratch_factor: float = 0.25, minimum_scratch_bytes: int = 512 * 1024**2,
+               retention_ratio: float = 1.0, restore_pass_factor: float = 0.0,
+               minimum_restore_pass_bytes: int = 0,
+               safety_margin: float = 0.15) -> dict[str, int | float]:
     from .cache import config_from_hf, estimate_kv_bytes
     config = engine.model.config
     max_positions = next((getattr(config, key) for key in
@@ -78,18 +81,38 @@ def _preflight(engine: Any, maximum_context: int, max_new_tokens: int,
     parameter = next(engine.model.parameters())
     cache_conf = config_from_hf(config, int(parameter.element_size()))
     kv_bytes = estimate_kv_bytes(cache_conf, requested, 1)
-    if scratch_factor < 0 or minimum_scratch_bytes < 0:
+    if (scratch_factor < 0 or minimum_scratch_bytes < 0 or restore_pass_factor < 0
+            or minimum_restore_pass_bytes < 0):
         raise ValueError("Preflight scratch estimates must be non-negative")
+    if not 0.05 <= retention_ratio <= 1.0:
+        raise ValueError("retention_ratio must be in [0.05, 1]")
+    if not 0 <= safety_margin < 1:
+        raise ValueError("safety_margin must be in [0, 1)")
     scratch_reserve = max(minimum_scratch_bytes, int(kv_bytes * scratch_factor))
-    estimated_peak = kv_bytes + scratch_reserve
+    prefill_kv_bytes = estimate_kv_bytes(cache_conf, maximum_context, 1)
+    restore_reserve = max(minimum_restore_pass_bytes, int(kv_bytes * restore_pass_factor))
+    prefill_peak = int((prefill_kv_bytes + scratch_reserve + restore_reserve)
+                       * (1 + safety_margin))
+    decode_cache_bytes = int(kv_bytes * retention_ratio)
+    decode_peak = decode_cache_bytes + scratch_reserve
+    estimated_peak = max(prefill_peak, decode_peak)
     available = _available_memory_bytes(engine)
     if available is None:
         raise MemoryError("Cannot determine free memory; refusing to start an unbounded model benchmark")
-    if estimated_peak > available:
-        raise MemoryError(f"Estimated full-cache benchmark peak is {estimated_peak:,} bytes; "
-                          f"only {available:,} bytes are available")
-    return {"estimated_kv_bytes": kv_bytes, "scratch_reserve_bytes": scratch_reserve,
-            "available_before_run_bytes": available}
+    safe_available = int(available * (1 - safety_margin))
+    if estimated_peak > safe_available:
+        raise MemoryError(f"Estimated inference peak is {estimated_peak:,} bytes; "
+                          f"only {safe_available:,} bytes remain after the safety margin")
+    return {"estimated_kv_bytes": kv_bytes, "prefill_kv_bytes": prefill_kv_bytes,
+            "retained_decode_cache_bytes": decode_cache_bytes,
+            "scratch_reserve_bytes": scratch_reserve,
+            "restore_pass_reserve_bytes": restore_reserve,
+            "estimated_prefill_peak_bytes": prefill_peak,
+            "estimated_decode_peak_bytes": decode_peak,
+            "estimated_peak_bytes": estimated_peak,
+            "safety_margin": safety_margin,
+            "available_before_run_bytes": available,
+            "safe_available_bytes": safe_available}
 
 
 def run_retrieval_benchmark(engine: Any, context_lengths: list[int], repeats: int = 3,

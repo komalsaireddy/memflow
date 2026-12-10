@@ -120,8 +120,8 @@ class ApiIntegrationTests(unittest.TestCase):
             received = None
 
             def answer_many(self, context, questions, method, retention_ratio,
-                            max_new_tokens, restorekv_plus):
-                self.received = (method, retention_ratio, max_new_tokens)
+                            max_new_tokens, restorekv_plus, safety_margin):
+                self.received = (method, retention_ratio, max_new_tokens, safety_margin)
                 return {"answers": ["answer" for _ in questions], "queries_answered": len(questions),
                         "method": method, "retention_ratio": retention_ratio,
                         "context_tokens": 1, "original_logical_cache_bytes": 100,
@@ -142,7 +142,7 @@ class ApiIntegrationTests(unittest.TestCase):
         payload = response.json()
         self.assertEqual(payload["method"], "kvzip")
         self.assertEqual(payload["adaptive_decision"]["method"], "kvzip")
-        self.assertEqual(api.engine.received, ("kvzip", 0.1, 4096))
+        self.assertEqual(api.engine.received, ("kvzip", 0.1, 4096, 0.15))
         self.assertEqual(payload["adaptive_decision"]["prediction_source"], "analytical")
 
 

@@ -356,7 +356,7 @@ def answer_context(request: OptimizeInput):
             retention_ratio = adaptive_plan.retention_ratio
         result = engine.answer_many(item["text"], request.questions, method,
                                     retention_ratio, request.max_new_tokens,
-                                    request.restorekv_plus)
+                                    request.restorekv_plus, request.safety_margin)
         item["last_cache_stats"] = {key: result[key] for key in (
             "retention_ratio", "context_tokens", "original_logical_cache_bytes",
             "reference_cache_tensor_bytes", "requested_logical_budget_bytes", "memory_semantics")}
