@@ -51,14 +51,19 @@ def plan_adaptive_cache(
         raise ValueError("predicted_peak_bytes must be non-negative")
     prefill_tokens = context_tokens + max_question_tokens
     prefill_cache_bytes = estimate_kv_bytes(config, prefill_tokens)
-    scratch_reserve = max(512 * 1024**2, int(prefill_cache_bytes * 0.25))
+    # Match the full-cache generation preflight: reserve 25% of the
+    # generation-sized KV estimate, with a 1 GiB minimum.
+    runtime_cache_bytes = estimate_kv_bytes(config, prefill_tokens + max_new_tokens, 1)
+    scratch_reserve = max(1024 * 1024**2, int(runtime_cache_bytes * 0.25))
     if predicted_peak_bytes is not None:
         predicted_extra = max(
             0, (predicted_peak_bytes - prefill_cache_bytes * concurrent_requests)
             // concurrent_requests,
         )
         scratch_reserve = max(scratch_reserve, predicted_extra)
-    restore_reserve = max(512 * 1024**2, int(prefill_cache_bytes * 0.10))
+    # RestoreKV performs an additional research pass. Its peak is not measured
+    # locally, so reserve a 1 GiB floor or 10% of the generation-sized KV estimate.
+    restore_reserve = max(512 * 1024**2, int(runtime_cache_bytes * 0.10))
 
     def decide(can_restore: bool):
         return choose_configuration(config, Workload(

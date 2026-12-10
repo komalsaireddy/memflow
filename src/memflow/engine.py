@@ -224,7 +224,7 @@ class TransformersEngine:
         largest_question = max(len(self.tokenizer(q, add_special_tokens=False)["input_ids"]) for q in questions)
         from .benchmarks import _preflight
         memory_plan = _preflight(self, context_tokens + largest_question + 128,
-                                 max_new_tokens, scratch_factor=1.0,
+                                 max_new_tokens, scratch_factor=0.25,
                                  minimum_scratch_bytes=1024 * 1024**2)
         cache = DynamicCache()
         import time

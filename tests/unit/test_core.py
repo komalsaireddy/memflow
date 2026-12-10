@@ -232,23 +232,40 @@ class CoreTests(unittest.TestCase):
         )
         self.assertTrue(plenty.admitted)
         self.assertEqual(plenty.method, "full_cache")
+        # RestoreKV's extra reserve does not fit, so the valid lower overhead
+        # route is KVzip. The tighter prefill budget must reject.
         pressured = plan_adaptive_cache(
             config, context_tokens=100, max_question_tokens=12, max_new_tokens=4096,
             available_bytes=1_600_000_000, restore_supported=True,
         )
         self.assertTrue(pressured.admitted)
-        self.assertEqual(pressured.method, "restorekv")
-        self.assertEqual(pressured.retention_ratio, 0.25)
+        self.assertEqual(pressured.method, "kvzip")
+        self.assertEqual(pressured.retention_ratio, 0.1)
+        self.assertIn("RestoreKV reserve did not fit", pressured.reason)
         restore_over_budget = plan_adaptive_cache(
             config, context_tokens=100, max_question_tokens=12, max_new_tokens=4096,
             available_bytes=1_500_000_000, restore_supported=True,
         )
-        self.assertTrue(restore_over_budget.admitted)
-        self.assertEqual(restore_over_budget.method, "kvzip")
-        self.assertIn("RestoreKV reserve did not fit", restore_over_budget.reason)
+        self.assertFalse(restore_over_budget.admitted)
+        self.assertEqual(restore_over_budget.method, "reject")
+        self.assertIn("Full-context prefill", restore_over_budget.reason)
+        large_generation = dict(context_tokens=10_000, max_question_tokens=40,
+                                max_new_tokens=100_000)
+        supported = plan_adaptive_cache(
+            CacheConfig(32, 8, 128, 2), **large_generation,
+            available_bytes=9 * 1024**3, restore_supported=True,
+        )
+        self.assertEqual(supported.method, "restorekv")
+        self.assertEqual(supported.retention_ratio, 0.25)
+        fallback = plan_adaptive_cache(
+            CacheConfig(32, 8, 128, 2), **large_generation,
+            available_bytes=8 * 1024**3, restore_supported=True,
+        )
+        self.assertEqual(fallback.method, "kvzip")
+        self.assertIn("RestoreKV reserve did not fit", fallback.reason)
         unavailable = plan_adaptive_cache(
-            config, context_tokens=100, max_question_tokens=12, max_new_tokens=4096,
-            available_bytes=1_600_000_000, restore_supported=False,
+            CacheConfig(32, 8, 128, 2), **large_generation,
+            available_bytes=9 * 1024**3, restore_supported=False,
         )
         self.assertTrue(unavailable.admitted)
         self.assertEqual(unavailable.method, "kvzip")
