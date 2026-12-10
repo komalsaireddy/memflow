@@ -1,10 +1,13 @@
 import unittest
 import tempfile
+from contextlib import nullcontext
 from types import SimpleNamespace
+from unittest.mock import patch
 
 from memflow.cache import CacheConfig, config_from_hf, estimate_kv_bytes, inspect_legacy_cache
 from memflow.controller import Policy, Workload, choose_configuration
-from memflow.prediction import LinearRegressor, analytical_peak, regression_metrics
+from memflow.prediction import (LinearRegressor, PREDICTOR_FEATURES, analytical_peak,
+                                load_reliable_memory_predictor, regression_metrics)
 from memflow.simulation import Link, transfer_estimate
 from memflow.store import BenchmarkStore
 from memflow.scheduler import RequestScheduler
@@ -30,8 +33,72 @@ class FakeTokenizer:
 
 
 class FakeParameter:
+    device = SimpleNamespace(type="cpu")
+
     def element_size(self):
         return 2
+
+
+class FakeIds:
+    def __init__(self, shape):
+        self.shape = shape
+
+    def to(self, _device):
+        return self
+
+
+class FakeGenerated:
+    def __init__(self, count):
+        self.count = count
+
+    def numel(self):
+        return self.count
+
+
+class FakeOutput:
+    def __init__(self, total_tokens, prompt_tokens):
+        self.total_tokens = total_tokens
+        self.prompt_tokens = prompt_tokens
+
+    def __getitem__(self, key):
+        if key == (0, slice(self.prompt_tokens, None)):
+            return FakeGenerated(self.total_tokens - self.prompt_tokens)
+        raise IndexError(key)
+
+
+class FakeTorch:
+    @staticmethod
+    def inference_mode():
+        return nullcontext()
+
+
+class FakeTokenizer:
+    def __call__(self, _prompt, return_tensors=None, add_special_tokens=True):
+        if return_tensors:
+            return {"input_ids": FakeIds((1, 5))}
+        return {"input_ids": [1, 2, 3]}
+
+    @staticmethod
+    def decode(_tokens, skip_special_tokens=True):
+        return "generated"
+
+
+class FakeGenerativeModel:
+    config = SimpleNamespace(num_hidden_layers=2, num_key_value_heads=2,
+                             num_attention_heads=2, hidden_size=64,
+                             max_position_embeddings=4096)
+
+    def parameters(self):
+        return iter([FakeParameter()])
+
+    def forward(self, input_ids=None, past_key_values=None, **_kwargs):
+        return SimpleNamespace(past_key_values=object())
+
+    def generate(self, input_ids, max_new_tokens=128, use_cache=True, **_kwargs):
+        self.forward(input_ids=input_ids, past_key_values=None)
+        for _ in range(max(0, max_new_tokens - 1)):
+            self.forward(input_ids=FakeIds((1, 1)), past_key_values=object())
+        return FakeOutput(input_ids.shape[-1] + max_new_tokens, input_ids.shape[-1])
 
 
 class CoreTests(unittest.TestCase):
@@ -91,6 +158,31 @@ class CoreTests(unittest.TestCase):
             original.save(path)
             restored = LinearRegressor.load(path)
             self.assertAlmostEqual(restored.predict([4]), 8, delta=0.2)
+
+    def test_unvalidated_predictor_falls_back_and_validated_predictor_loads(self):
+        import json
+        with tempfile.TemporaryDirectory() as directory:
+            model_path = f"{directory}/model.json"
+            report_path = f"{directory}/report.json"
+            width = len(PREDICTOR_FEATURES)
+            features = [[float((row + 1) * (column + 1))
+                         for column in range(width)] for row in range(12)]
+            model = LinearRegressor(epochs=100).fit(features, [float(i + 1) for i in range(12)])
+            model.save(model_path)
+            report = {"feature_columns": list(PREDICTOR_FEATURES), "validation": {
+                "samples": 12, "ml": {"mae": 1.0, "rmse": 1.0},
+                "analytical": {"mae": 2.0, "rmse": 2.0}}}
+            with open(report_path, "w") as stream:
+                json.dump(report, stream)
+            loaded, state = load_reliable_memory_predictor(model_path, report_path)
+            self.assertIsNotNone(loaded)
+            self.assertEqual(state, "validated predictor")
+            report["validation"]["ml"]["mae"] = 3.0
+            with open(report_path, "w") as stream:
+                json.dump(report, stream)
+            loaded, state = load_reliable_memory_predictor(model_path, report_path)
+            self.assertIsNone(loaded)
+            self.assertEqual(state, "validation did not beat analytical baseline")
 
     def test_regression_metrics(self):
         result = regression_metrics([1, 3], [2, 1])
@@ -184,6 +276,18 @@ class CoreTests(unittest.TestCase):
         self.assertGreater(concurrent.estimated_prefill_peak_bytes,
                            one.estimated_prefill_peak_bytes)
 
+    def test_adaptive_plan_uses_validated_peak_as_conservative_reserve(self):
+        plan = plan_adaptive_cache(
+            CacheConfig(32, 8, 128, 2), context_tokens=1024,
+            max_question_tokens=64, max_new_tokens=256,
+            available_bytes=8 * 1024**3, restore_supported=False,
+            predicted_peak_bytes=6 * 1024**3,
+        )
+        self.assertEqual(plan.prediction_source, "validated ML + analytical floor")
+        self.assertEqual(plan.predicted_peak_bytes, 6 * 1024**3)
+        self.assertGreater(plan.estimated_prefill_peak_bytes,
+                           plan.predicted_peak_bytes or 0)
+
     def test_transformers_fallback_reprefills_each_question_without_kvpress(self):
         from memflow.engine import TransformersEngine
         engine = object.__new__(TransformersEngine)
@@ -202,6 +306,23 @@ class CoreTests(unittest.TestCase):
         self.assertEqual(len(prompts), 2)
         self.assertIn("re-prefills", result["memory_semantics"])
         self.assertEqual(result["reference_cache_tensor_bytes"], None)
+
+    def test_profile_generate_separates_prefill_and_decode_forward_time(self):
+        from memflow.engine import TransformersEngine
+        engine = object.__new__(TransformersEngine)
+        engine.model_id = "test/tiny"
+        engine.torch = FakeTorch()
+        engine.tokenizer = FakeTokenizer()
+        engine.model = FakeGenerativeModel()
+        with patch("memflow.benchmarks._available_memory_bytes", return_value=4 * 1024**3):
+            result = engine.profile_generate("small prompt", max_new_tokens=4, do_sample=False)
+        self.assertEqual(result["text"], "generated")
+        self.assertEqual(result["prompt_tokens"], 5)
+        self.assertEqual(result["generated_tokens"], 4)
+        self.assertGreaterEqual(result["prefill_forward_seconds"], 0)
+        self.assertGreaterEqual(result["decode_forward_seconds"], 0)
+        self.assertEqual(result["decode_steps_measured"], 3)
+        self.assertEqual(result["forward_calls"], 4)
 
 
 if __name__ == "__main__":

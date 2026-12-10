@@ -111,22 +111,34 @@ def run_retrieval_benchmark(engine: Any, context_lengths: list[int], repeats: in
     rows = []
     for target in context_lengths:
         timings, correct, observed_contexts, output_counts = [], 0, [], []
-        ttfts = []
+        ttfts, prefill_times, decode_times, per_token_times, memory_deltas = [], [], [], [], []
         for repetition in range(repeats):
-            prompt, prompt_tokens, answer = _make_retrieval_prompt(engine.tokenizer, target, repetition)
-            started = time.perf_counter()
-            pieces = []
-            first_chunk_time = None
-            for piece in engine.stream_generate(prompt, max_new_tokens=max_new_tokens, do_sample=False):
-                if piece and first_chunk_time is None:
-                    first_chunk_time = time.perf_counter() - started
-                pieces.append(piece)
-            elapsed = time.perf_counter() - started
-            generated_text = "".join(pieces)
+            prompt, _, answer = _make_retrieval_prompt(engine.tokenizer, target, repetition)
+            if hasattr(engine, "profile_generate"):
+                profile = engine.profile_generate(prompt, max_new_tokens=max_new_tokens,
+                                                  do_sample=False)
+                generated_text = profile["text"]
+                elapsed = profile["end_to_end_wall_seconds"]
+                ttfts.append(profile["time_to_first_token_seconds"])
+                prefill_times.append(profile["prefill_forward_seconds"])
+                decode_times.append(profile["decode_forward_seconds"])
+                per_token_times.append(profile["mean_decode_forward_seconds_per_token"])
+                if profile.get("peak_device_allocated_delta_bytes") is not None:
+                    memory_deltas.append(profile["peak_device_allocated_delta_bytes"])
+            else:
+                started = time.perf_counter()
+                pieces = []
+                first_chunk_time = None
+                for piece in engine.stream_generate(prompt, max_new_tokens=max_new_tokens, do_sample=False):
+                    if piece and first_chunk_time is None:
+                        first_chunk_time = time.perf_counter() - started
+                    pieces.append(piece)
+                elapsed = time.perf_counter() - started
+                generated_text = "".join(pieces)
+                ttfts.append(first_chunk_time if first_chunk_time is not None else elapsed)
             generated_tokens = len(engine.tokenizer.encode(generated_text, add_special_tokens=False))
             actual_prompt_tokens = len(engine.tokenizer(prompt, return_tensors="pt")["input_ids"][0])
             timings.append(elapsed)
-            ttfts.append(first_chunk_time if first_chunk_time is not None else elapsed)
             observed_contexts.append(actual_prompt_tokens)
             output_counts.append(generated_tokens)
             correct += int(answer.lower() in generated_text.lower())
@@ -134,7 +146,12 @@ def run_retrieval_benchmark(engine: Any, context_lengths: list[int], repeats: in
             "mean_actual_prompt_tokens": round(statistics.mean(observed_contexts), 2),
             "mean_end_to_end_seconds": statistics.mean(timings),
             "p50_end_to_end_seconds": statistics.median(timings),
+            "mean_time_to_first_token_seconds": statistics.mean(ttfts),
             "mean_time_to_first_text_seconds": statistics.mean(ttfts),
+            "mean_prefill_forward_seconds": statistics.mean(prefill_times) if prefill_times else None,
+            "mean_decode_forward_seconds": statistics.mean(decode_times) if decode_times else None,
+            "mean_decode_forward_seconds_per_token": statistics.mean(per_token_times) if per_token_times else None,
+            "mean_peak_device_allocated_delta_bytes": statistics.mean(memory_deltas) if memory_deltas else None,
             "mean_output_tokens_per_second": statistics.mean(
                 (tokens / elapsed if elapsed else 0) for tokens, elapsed in zip(output_counts, timings)),
             "exact_retrieval_accuracy": correct / repeats,
@@ -159,4 +176,5 @@ def run_retrieval_benchmark(engine: Any, context_lengths: list[int], repeats: in
             "max_new_tokens": max_new_tokens},
         "limitations": ["full-cache baseline only", "latency includes prefill and decoding",
             "first-text latency is not a pure prefill measurement",
+            "CUDA memory delta is allocated-memory peak above resident baseline; this is not host or reserved memory",
             "synthetic retrieval is not a general quality benchmark"]}

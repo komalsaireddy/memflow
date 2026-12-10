@@ -15,6 +15,8 @@ class AdaptivePlan:
     estimated_final_cache_bytes: int | None
     estimated_prefill_tokens: int
     available_bytes: int
+    predicted_peak_bytes: int | None
+    prediction_source: str
     reason: str
 
     def as_dict(self) -> dict:
@@ -29,6 +31,7 @@ def plan_adaptive_cache(
     max_new_tokens: int,
     available_bytes: int,
     restore_supported: bool,
+    predicted_peak_bytes: int | None = None,
     user_budget_bytes: int | None = None,
     safety_margin: float = 0.15,
     concurrent_requests: int = 1,
@@ -42,9 +45,19 @@ def plan_adaptive_cache(
         raise ValueError("available_bytes must be non-negative")
     if context_tokens < 1 or max_question_tokens < 0:
         raise ValueError("context_tokens must be positive and max_question_tokens non-negative")
+    if concurrent_requests < 1:
+        raise ValueError("concurrent_requests must be positive")
+    if predicted_peak_bytes is not None and predicted_peak_bytes < 0:
+        raise ValueError("predicted_peak_bytes must be non-negative")
     prefill_tokens = context_tokens + max_question_tokens
     prefill_cache_bytes = estimate_kv_bytes(config, prefill_tokens)
     scratch_reserve = max(512 * 1024**2, int(prefill_cache_bytes * 0.25))
+    if predicted_peak_bytes is not None:
+        predicted_extra = max(
+            0, (predicted_peak_bytes - prefill_cache_bytes * concurrent_requests)
+            // concurrent_requests,
+        )
+        scratch_reserve = max(scratch_reserve, predicted_extra)
     restore_reserve = max(512 * 1024**2, int(prefill_cache_bytes * 0.10))
 
     def decide(can_restore: bool):
@@ -95,5 +108,7 @@ def plan_adaptive_cache(
         estimated_final_cache_bytes=decision.estimated_final_cache_bytes,
         estimated_prefill_tokens=prefill_tokens,
         available_bytes=available_bytes,
+        predicted_peak_bytes=predicted_peak_bytes,
+        prediction_source="validated ML + analytical floor" if predicted_peak_bytes is not None else "analytical",
         reason=reason,
     )

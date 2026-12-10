@@ -7,6 +7,14 @@ from pathlib import Path
 from typing import Sequence
 
 
+PREDICTOR_FEATURES = (
+    "context_tokens", "requested_output_tokens", "cache_retention_ratio",
+    "batch_size", "bytes_per_element", "model_parameter_bytes",
+    "model_layers", "kv_heads", "head_dim", "concurrent_requests",
+    "available_memory_bytes", "device_cpu", "device_cuda", "device_mps",
+)
+
+
 @dataclass(frozen=True)
 class MemoryEstimate:
     peak_bytes: int
@@ -99,6 +107,31 @@ def regression_metrics(actual: Sequence[float], predicted: Sequence[float]) -> d
     return {"mae": sum(abs(e) for e in errors)/len(errors),
             "rmse": sqrt(sum(e*e for e in errors)/len(errors)),
             "max_abs_error": max(abs(e) for e in errors)}
+
+
+def load_reliable_memory_predictor(model_path: str | Path,
+                                   report_path: str | Path,
+                                   minimum_validation_samples: int = 10
+                                   ) -> tuple[LinearRegressor | None, str]:
+    """Load only a predictor with the expected schema and held-out validation gain."""
+    try:
+        report = json.loads(Path(report_path).read_text())
+        if tuple(report.get("feature_columns", ())) != PREDICTOR_FEATURES:
+            return None, "feature schema mismatch"
+        validation = report["validation"]
+        if int(validation["samples"]) < minimum_validation_samples:
+            return None, "too few validation samples"
+        learned = validation["ml"]
+        analytical = validation["analytical"]
+        if (float(learned["mae"]) > float(analytical["mae"])
+                or float(learned["rmse"]) > float(analytical["rmse"])):
+            return None, "validation did not beat analytical baseline"
+        model = LinearRegressor.load(model_path)
+        if model.weights is None or len(model.weights) != len(PREDICTOR_FEATURES) + 1:
+            return None, "model feature width mismatch"
+        return model, "validated predictor"
+    except (OSError, ValueError, KeyError, TypeError, json.JSONDecodeError):
+        return None, "predictor artifact or validation report is invalid"
 
 
 def analytical_peak(cache_bytes: int, model_bytes: int, scratch_bytes: int,

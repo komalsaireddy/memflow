@@ -1,5 +1,7 @@
 """Optional Transformers baseline. Compression is deliberately not approximated here."""
 
+import time
+
 
 class TransformersEngine:
     def __init__(self, model_id: str, device: str = "auto", dtype: str = "auto"):
@@ -54,6 +56,108 @@ class TransformersEngine:
                 "prompt_tokens": int(prompt_length), "generated_tokens": int(output.numel()),
                 "model_id": self.model_id, "method": "full-cache baseline",
                 "cache_optimization": "none", "memory_preflight": memory_plan}
+
+    def profile_generate(self, prompt: str, max_new_tokens: int = 128, **kwargs) -> dict:
+        """Run greedy/sample generation and time prefill and decode forward passes separately."""
+        if max_new_tokens < 1 or max_new_tokens > 4096:
+            raise ValueError("max_new_tokens must be in [1, 4096]")
+        request_started = time.perf_counter()
+        encoded = self.tokenizer(prompt, return_tensors="pt")
+        device = next(self.model.parameters()).device
+        encoded = {key: value.to(device) for key, value in encoded.items()}
+        from .benchmarks import _preflight
+        memory_plan = _preflight(self, int(encoded["input_ids"].shape[-1]), max_new_tokens)
+        original_forward = self.model.forward
+        forward_count = 0
+        wall_durations: list[float] = []
+        cuda_events: list[tuple[object, object]] = []
+        use_cuda_events = getattr(device, "type", None) == "cuda"
+        cuda_base_allocated = None
+
+        def synchronize() -> None:
+            if use_cuda_events:
+                self.torch.cuda.synchronize(device)
+            elif getattr(device, "type", None) == "mps":
+                self.torch.mps.synchronize()
+
+        def timed_forward(*args, **forward_kwargs):
+            nonlocal forward_count
+            forward_count += 1
+            if use_cuda_events:
+                start_event = self.torch.cuda.Event(enable_timing=True)
+                end_event = self.torch.cuda.Event(enable_timing=True)
+                start_event.record()
+                output = original_forward(*args, **forward_kwargs)
+                end_event.record()
+                cuda_events.append((start_event, end_event))
+                return output
+            synchronize()
+            started = time.perf_counter()
+            output = original_forward(*args, **forward_kwargs)
+            synchronize()
+            wall_durations.append(time.perf_counter() - started)
+            return output
+
+        if use_cuda_events:
+            synchronize()
+            self.torch.cuda.reset_peak_memory_stats(device)
+            cuda_base_allocated = int(self.torch.cuda.memory_allocated(device))
+        generation_started = time.perf_counter()
+        self.model.forward = timed_forward
+        try:
+            with self.torch.inference_mode():
+                output = self.model.generate(**encoded, max_new_tokens=max_new_tokens,
+                                             use_cache=True, **kwargs)
+        finally:
+            self.model.forward = original_forward
+        synchronize()
+        cuda_peak_allocated = (
+            int(self.torch.cuda.max_memory_allocated(device)) if use_cuda_events else None
+        )
+        generation_seconds = time.perf_counter() - generation_started
+        if use_cuda_events:
+            durations = [start.elapsed_time(end) / 1000 for start, end in cuda_events]
+            timing_method = "CUDA events"
+        else:
+            durations = wall_durations
+            timing_method = "synchronized wall time" if getattr(device, "type", None) == "mps" else "wall time"
+        prefill_seconds = durations[0] if durations else 0.0
+        decode_seconds = sum(durations[1:])
+        prompt_tokens = int(encoded["input_ids"].shape[-1])
+        generated = output[0, prompt_tokens:]
+        generated_tokens = int(generated.numel())
+        decoded = self.tokenizer.decode(generated, skip_special_tokens=True)
+        decode_steps = max(0, generated_tokens - 1)
+        return {
+            "text": decoded,
+            "model_id": self.model_id,
+            "method": "full-cache baseline",
+            "prompt_tokens": prompt_tokens,
+            "generated_tokens": generated_tokens,
+            "prefill_forward_seconds": prefill_seconds,
+            "decode_forward_seconds": decode_seconds,
+            "decode_steps_measured": decode_steps,
+            "mean_decode_forward_seconds_per_token": decode_seconds / decode_steps if decode_steps else 0.0,
+            "measured_tokens_per_second": decode_steps / decode_seconds if decode_seconds else 0.0,
+            "generation_wall_seconds": generation_seconds,
+            "end_to_end_wall_seconds": time.perf_counter() - request_started,
+            "time_to_first_token_seconds": (
+                time.perf_counter() - request_started - generation_seconds + prefill_seconds
+            ),
+            "timing_method": timing_method,
+            "forward_calls": forward_count,
+            "cuda_base_allocated_bytes": cuda_base_allocated,
+            "cuda_peak_allocated_bytes": cuda_peak_allocated,
+            "peak_device_allocated_delta_bytes": (
+                max(0, cuda_peak_allocated - cuda_base_allocated)
+                if cuda_peak_allocated is not None and cuda_base_allocated is not None else None
+            ),
+            "peak_device_memory_measurement": (
+                "CUDA allocated-memory peak above resident baseline"
+                if use_cuda_events else "unavailable on this device"
+            ),
+            "memory_preflight": memory_plan,
+        }
 
     def stream_generate(self, prompt: str, max_new_tokens: int = 128,
                         cancellation_event=None, **kwargs):

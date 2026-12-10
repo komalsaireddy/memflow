@@ -4,6 +4,7 @@ from __future__ import annotations
 import uuid
 import time
 import os
+import math
 from threading import Event
 from typing import Literal
 from .hardware import discover_hardware
@@ -82,6 +83,16 @@ def benchmark_store():
     return _store
 
 
+def load_memory_predictor():
+    model_path = os.environ.get("MEMFLOW_PREDICTOR_PATH")
+    report_path = os.environ.get("MEMFLOW_PREDICTOR_REPORT")
+    if not model_path or not report_path:
+        return None, "not configured; analytical fallback"
+    from .prediction import load_reliable_memory_predictor
+    predictor, state = load_reliable_memory_predictor(model_path, report_path)
+    return predictor, state
+
+
 @app.middleware("http")
 async def request_tracking(request, call_next):
     global active_requests
@@ -107,7 +118,9 @@ def expire_contexts() -> None:
 def health():
     import importlib.util
     kvpress_installed = importlib.util.find_spec("kvpress") is not None
+    _, predictor_state = load_memory_predictor()
     return {"status": "ok", "model_loaded": engine is not None,
+            "memory_predictor": predictor_state,
             "compression_methods": {"kvzip": "installed; model call not verified" if kvpress_installed else "install research-kvpress extra",
                                     "restorekv": "adapter loads for supported model names" if kvpress_installed else "install research-kvpress extra"}}
 
@@ -290,6 +303,39 @@ def answer_context(request: OptimizeInput):
             parameter = next(engine.model.parameters())
             cache_config = config_from_hf(engine.model.config, int(parameter.element_size()))
             model_name = engine.model_id.rstrip("/").split("/")[-1]
+            predictor, predictor_state = load_memory_predictor()
+            predicted_peak_bytes = None
+            parameters = list(engine.model.parameters()) if predictor is not None else []
+            device_ids = {str(value.device) for value in parameters}
+            if predictor is not None and len(device_ids) == 1:
+                model_parameter_bytes = sum(int(value.numel()) * int(value.element_size())
+                                            for value in parameters)
+                device_type = str(parameter.device.type)
+                memory_ceiling = min(available, request.memory_budget_bytes) if request.memory_budget_bytes else available
+                features_by_name = {
+                    "context_tokens": context_tokens + max_question_tokens,
+                    "requested_output_tokens": request.max_new_tokens,
+                    "cache_retention_ratio": 1.0,
+                    "batch_size": 1,
+                    "bytes_per_element": int(parameter.element_size()),
+                    "model_parameter_bytes": model_parameter_bytes,
+                    "model_layers": cache_config.layers,
+                    "kv_heads": cache_config.kv_heads,
+                    "head_dim": cache_config.head_dim,
+                    "concurrent_requests": scheduler.active_count,
+                    "available_memory_bytes": memory_ceiling,
+                    "device_cpu": int(device_type == "cpu"),
+                    "device_cuda": int(device_type == "cuda"),
+                    "device_mps": int(device_type == "mps"),
+                }
+                from .prediction import PREDICTOR_FEATURES
+                prediction = predictor.predict([features_by_name[name] for name in PREDICTOR_FEATURES])
+                if math.isfinite(prediction) and prediction > 0:
+                    predicted_peak_bytes = math.ceil(prediction)
+                else:
+                    predictor_state = "invalid prediction; analytical fallback"
+            elif predictor is not None:
+                predictor_state = "multi-device model; analytical fallback"
             adaptive_plan = plan_adaptive_cache(
                 cache_config,
                 context_tokens=context_tokens,
@@ -297,11 +343,13 @@ def answer_context(request: OptimizeInput):
                 max_new_tokens=request.max_new_tokens,
                 available_bytes=available,
                 restore_supported=model_name in SUPPORTED_RESTOREKV_KVPRESS_MODELS,
+                predicted_peak_bytes=predicted_peak_bytes,
                 user_budget_bytes=request.memory_budget_bytes,
                 safety_margin=request.safety_margin,
                 concurrent_requests=scheduler.active_count,
             )
             adaptive_decision = adaptive_plan.as_dict()
+            adaptive_decision["memory_predictor"] = predictor_state
             if not adaptive_plan.admitted:
                 raise MemoryError(adaptive_plan.reason)
             method = adaptive_plan.method

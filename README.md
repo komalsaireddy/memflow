@@ -19,16 +19,18 @@ Open `http://127.0.0.1:8000/docs` for API docs. For the optional Transformers ba
 
 The dashboard lives in `frontend/`; run `npm install` then `npm run dev` there. It displays live host values, loads a model on demand, runs full-cache retrieval benchmarks, and submits multi-question adaptive/KVzip/RestoreKV batches. The adaptive route checks available memory and the estimated prefill peak, then selects a supported route and retention budget. Dependency versions are pinned in `package.json`; a generated lockfile is not included yet because registry DNS was unavailable during setup.
 
+For a separate NVIDIA KVPress research environment, use Python 3.11 on a Linux CUDA host and run `scripts/setup_kvpress_cuda.sh`. It installs the pinned PyTorch 2.8 CUDA 12.8 wheel, KVPress 0.5.5 and the API, then checks the runtime without downloading model weights. The current KVPress RestoreKV adapters support Qwen3-8B and Llama-3.1-8B-Instruct; Qwen3-4B's paper checkpoint uses the authors' separate standalone environment and is not a drop-in KVPress adapter.
+
 ## Design
 
 - Cache sizes use `2 × layers × KV heads × head dimension × tokens × batch × bytes/element`; grouped-query attention uses KV heads, not query heads.
 - The controller estimates context, longest question, future output, concurrent requests, scratch space, and RestoreKV reserve before selecting an adaptive route. Scratch and restore reserves are analytical and need calibration on supported hardware.
-- The model predictor only trains from supplied observations; analytical estimates remain the conservative fallback.
+- The optional memory predictor trains from measured observations only. AMC loads it only when the artifact has the expected feature schema, at least ten held-out validation samples, and validation MAE/RMSE no worse than the analytical baseline; otherwise it reports the reason and uses analytical admission. No measurement dataset or trained model is bundled.
 - The fabric simulator is separate from inference and labels every output `SIMULATED`.
 - The `TransformersEngine` is a full-cache baseline with CPU/CUDA/MPS device selection and token streaming. If KVPress is absent, its multi-question fallback re-prefills the context for every question and labels that behavior; compression methods require KVPress.
 - The `research-kvpress` extra pins KVPress 0.5.5. Install it in a separate environment: its dependency range conflicts with the pinned Transformers 4.51.3 baseline extra.
 - `POST /api/v1/cache/optimise` accepts a context ID and a batch of questions. KVPress prefills and compresses the context once, then answers the supplied questions against that cache. Cache tensors are scoped to the call; MemFlow does not persist GPU cache objects across requests.
-- `training/train_memory_predictor.py` trains and evaluates a linear memory predictor from separate measurement CSVs. The learned predictor is not enabled in AMC until a measured workload dataset is supplied and validated.
+- `training/train_memory_predictor.py` trains and evaluates a linear memory predictor from separate measurement CSVs. CUDA benchmark runs record peak allocated memory above the resident baseline for this target; CPU/MPS report that CUDA-specific value as unavailable. AMC can opt into a supplied model/report pair with `MEMFLOW_PREDICTOR_PATH` and `MEMFLOW_PREDICTOR_REPORT` after they pass held-out validation.
 
 ## Development
 

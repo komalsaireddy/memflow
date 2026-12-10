@@ -5,6 +5,7 @@
 - Connected prefill-safe adaptive cache planning to multi-question inference and added measured decision details to the dashboard.
 - Added concurrent-request and longest-question headroom to planning, with a KVzip fallback if RestoreKV's estimated reserve does not fit.
 - Added an optional Transformers full-cache multi-question fallback and explicit CPU/CUDA/MPS device selection.
+- Added separate prefill/decode forward timing to full-cache runs and HTTP-level API integration tests for CI.
 - Expanded controller, scheduler, and full-cache fallback tests.
 
 ## 0.1.0 — 2026-12-10

@@ -5,10 +5,9 @@ import csv
 import json
 from pathlib import Path
 
-from memflow.prediction import LinearRegressor, regression_metrics
+from memflow.prediction import LinearRegressor, PREDICTOR_FEATURES, regression_metrics
 
-FEATURES = ("context_tokens", "requested_output_tokens", "cache_retention_ratio",
-            "batch_size", "bytes_per_element", "model_parameter_bytes")
+FEATURES = PREDICTOR_FEATURES
 TARGET = "measured_peak_bytes"
 
 
@@ -37,6 +36,7 @@ def main():
     train_x, train_y, _ = read_dataset(args.train)
     model = LinearRegressor().fit(train_x, train_y)
     report = {"feature_columns": list(FEATURES), "target": TARGET,
+              "target_semantics": "peak allocated inference bytes above the resident model baseline",
               "split_files": {"train": str(args.train), "validation": str(args.validation), "test": str(args.test)},
               "data_provenance": "Caller-supplied measurements; MemFlow ships no synthetic measurement data."}
     for name, path in (("validation", args.validation), ("test", args.test)):
