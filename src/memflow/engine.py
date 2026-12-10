@@ -234,7 +234,7 @@ class TransformersEngine:
         cache = DynamicCache()
         import time
         started = time.perf_counter()
-        result = pipeline(context=context, questions=questions, press=press,
+        result = pipeline(context, questions=questions, press=press,
                           max_new_tokens=max_new_tokens, cache=cache)
         elapsed = time.perf_counter() - started
         answers = result.get("answers", [])

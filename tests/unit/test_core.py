@@ -359,10 +359,11 @@ class CoreTests(unittest.TestCase):
             def __init__(self, model, tokenizer):
                 self.model, self.tokenizer = model, tokenizer
 
-            def __call__(self, **kwargs):
-                self.calls.append(kwargs)
+            def __call__(self, inputs, **kwargs):
+                call = {"inputs": inputs, **kwargs}
+                self.calls.append(call)
                 tensor = FakeTensor((1, 2, 3, 32))
-                kwargs["cache"].layers = [SimpleNamespace(keys=tensor, values=tensor)]
+                call["cache"].layers = [SimpleNamespace(keys=tensor, values=tensor)]
                 return {"answers": ["a1", "a2"]}
 
         fake_kvpress = types.ModuleType("kvpress")
@@ -388,7 +389,7 @@ class CoreTests(unittest.TestCase):
         self.assertEqual(result["answers"], ["a1", "a2"])
         self.assertEqual(result["queries_answered"], 2)
         self.assertEqual(len(FakePipeline.calls), 1)
-        self.assertEqual(FakePipeline.calls[0]["context"], "shared context")
+        self.assertEqual(FakePipeline.calls[0]["inputs"], "shared context")
         self.assertEqual(FakePipeline.calls[0]["questions"], ["first question", "second question"])
         self.assertIs(FakePipeline.calls[0]["press"], press)
         self.assertEqual(result["reference_cache_tensor_bytes"], 2 * 1 * 2 * 3 * 32 * 2)
