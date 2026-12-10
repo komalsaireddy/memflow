@@ -6,6 +6,16 @@ SUPPORTED_RESTOREKV_KVPRESS_MODELS = {
 SUPPORTED_RETENTION_RATIOS = (1.0, 0.5, 0.4, 0.25, 0.2, 0.1, 0.05)
 
 
+def kvpress_physical_compaction_available() -> bool:
+    """Whether the pinned KVPress reference presses free K/V tensor storage.
+
+    KVPress 0.5.5 records evicted positions as attention masks; its DynamicCache
+    tensors remain allocated. Treat compaction as unavailable for memory routing
+    until a backend demonstrates smaller live tensors.
+    """
+    return False
+
+
 def kvzip_available() -> bool:
     """Return whether the pipeline and KVzip imports needed by inference work."""
     from importlib import import_module

@@ -11,8 +11,8 @@ from .hardware import discover_hardware
 from .scheduler import RequestScheduler
 from .orchestration import plan_adaptive_cache
 from .cache import config_from_hf
-from .research import (SUPPORTED_RESTOREKV_KVPRESS_MODELS, kvzip_available,
-                       restorekv_available)
+from .research import (SUPPORTED_RESTOREKV_KVPRESS_MODELS, kvpress_physical_compaction_available,
+                       kvzip_available, restorekv_available)
 
 try:
     from fastapi import FastAPI, HTTPException, Request
@@ -45,14 +45,20 @@ class GenerateInput(BaseModel):
     context_id: str | None = None
     owner: str | None = None
     method: Literal["full_cache", "kvzip", "restorekv"] = "full_cache"
-    retention_ratio: float = Field(default=1.0, ge=0.05, le=1.0)
+    retention_ratio: float = Field(
+        default=1.0, ge=0.05, le=1.0,
+        description="Logical KV retention target; KVPress 0.5.5 does not free masked tensor storage.",
+    )
     restorekv_plus: bool = False
 
 
 class MultiQuestionInput(BaseModel):
     questions: list[str] = Field(min_length=1, max_length=32)
     method: Literal["adaptive", "kvzip", "restorekv"] = "adaptive"
-    retention_ratio: float = Field(default=0.25, ge=0.05, le=1.0)
+    retention_ratio: float = Field(
+        default=0.25, ge=0.05, le=1.0,
+        description="Logical KV retention target; it is not a physical memory guarantee.",
+    )
     max_new_tokens: int = Field(default=128, ge=1, le=4096)
     restorekv_plus: bool = False
     memory_budget_bytes: int | None = Field(default=None, gt=0)
@@ -307,6 +313,7 @@ def answer_context(request: OptimizeInput):
             model_name = engine.model_id.rstrip("/").split("/")[-1]
             kvzip_ready = kvzip_available()
             restorekv_ready = restorekv_available()
+            physical_compaction_ready = kvpress_physical_compaction_available()
             predictor, predictor_state = load_memory_predictor()
             predicted_peak_bytes = None
             parameters = list(engine.model.parameters()) if predictor is not None else []
@@ -346,8 +353,8 @@ def answer_context(request: OptimizeInput):
                 max_question_tokens=max_question_tokens,
                 max_new_tokens=request.max_new_tokens,
                 available_bytes=available,
-                kvzip_supported=kvzip_ready,
-                restore_supported=(kvzip_ready and restorekv_ready
+                kvzip_supported=(kvzip_ready and physical_compaction_ready),
+                restore_supported=(kvzip_ready and restorekv_ready and physical_compaction_ready
                                    and model_name in SUPPORTED_RESTOREKV_KVPRESS_MODELS),
                 predicted_peak_bytes=predicted_peak_bytes,
                 user_budget_bytes=request.memory_budget_bytes,
@@ -356,6 +363,7 @@ def answer_context(request: OptimizeInput):
             )
             adaptive_decision = adaptive_plan.as_dict()
             adaptive_decision["memory_predictor"] = predictor_state
+            adaptive_decision["kvpress_physical_compaction"] = physical_compaction_ready
             if not adaptive_plan.admitted:
                 raise MemoryError(adaptive_plan.reason)
             method = adaptive_plan.method

@@ -135,6 +135,7 @@ class ApiIntegrationTests(unittest.TestCase):
         with patch("memflow.benchmarks._available_memory_bytes", return_value=1_600_000_000), \
              patch("memflow.api.kvzip_available", return_value=True), \
              patch("memflow.api.restorekv_available", return_value=True), \
+             patch("memflow.api.kvpress_physical_compaction_available", return_value=True), \
              patch.dict("os.environ", {"MEMFLOW_PREDICTOR_PATH": "",
                                        "MEMFLOW_PREDICTOR_REPORT": ""}):
             response = self.client.post("/api/v1/cache/optimise", json={
@@ -146,6 +147,17 @@ class ApiIntegrationTests(unittest.TestCase):
         self.assertEqual(payload["adaptive_decision"]["method"], "kvzip")
         self.assertEqual(api.engine.received, ("kvzip", 0.1, 4096, 0.15))
         self.assertEqual(payload["adaptive_decision"]["prediction_source"], "analytical")
+
+        with patch("memflow.benchmarks._available_memory_bytes", return_value=1_600_000_000), \
+             patch("memflow.api.kvzip_available", return_value=True), \
+             patch("memflow.api.restorekv_available", return_value=True), \
+             patch("memflow.api.kvpress_physical_compaction_available", return_value=False):
+            no_compaction = self.client.post("/api/v1/cache/optimise", json={
+                "context_id": context_id, "owner": "alice", "questions": ["question"],
+                "method": "adaptive", "max_new_tokens": 4096})
+        self.assertEqual(no_compaction.status_code, 507)
+        self.assertIn("Physical KVzip compaction is unavailable",
+                      no_compaction.json()["detail"]["message"])
 
         large_context = self.client.post("/api/v1/contexts", json={
             "text": "token " * 30_000, "owner": "alice"})

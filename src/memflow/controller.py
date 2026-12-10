@@ -25,7 +25,8 @@ class Workload:
     user_budget_bytes: int | None = None
     safety_margin: float = 0.15
     policy: Policy = Policy.ADAPTIVE
-    kvzip_supported: bool = True
+    # Means physical cache compaction is validated, not merely that an import works.
+    kvzip_supported: bool = False
     restore_supported: bool = False
     historical_latency_ms: float | None = None
     latency_target_ms: float | None = None
@@ -98,7 +99,7 @@ def choose_configuration(config: CacheConfig, request: Workload) -> Decision:
         if final <= target:
             return Decision(True, ratio < 1.0, ratio, restore, False, False, prefill_peak,
                             final, "Admitted; budget includes generated-token growth")
-    reason = ("KVzip is unavailable and full cache does not fit"
+    reason = ("Physical KVzip compaction is unavailable and full cache does not fit"
               if not request.kvzip_supported else
               "No supported retention budget fits; request should be queued or rejected")
     return Decision(False, False, None, False, True, False, prefill_peak, None, reason)

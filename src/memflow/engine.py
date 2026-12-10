@@ -223,7 +223,9 @@ class TransformersEngine:
         context_tokens = len(self.tokenizer(context, add_special_tokens=False)["input_ids"])
         largest_question = max(len(self.tokenizer(q, add_special_tokens=False)["input_ids"]) for q in questions)
         from .benchmarks import _preflight
-        preflight_retention = retention_ratio if method in ("kvzip", "restorekv") else 1.0
+        # KVPress 0.5.5 marks evicted positions in attention but does not shrink
+        # DynamicCache tensors. Admission must therefore budget the full physical cache.
+        preflight_retention = 1.0
         memory_plan = _preflight(self, context_tokens + largest_question + 128,
                                  max_new_tokens, scratch_factor=0.25,
                                  minimum_scratch_bytes=1024 * 1024**2,
@@ -256,8 +258,9 @@ class TransformersEngine:
                 "reference_cache_tensor_bytes": cache_bytes,
                 "reference_cache_tensor_shapes": cache_shapes,
                 "requested_logical_budget_bytes": int(original_bytes*retention_ratio),
-                "memory_semantics": "KVPress reference path; tensor bytes are measured, requested budget is logical. "
-                    "No physical reduction is claimed unless measured tensor storage confirms it.",
+                "memory_semantics": "KVPress 0.5.5 reference path; requested retention is logical attention masking. "
+                    "K/V tensor bytes are measured, and admission budgets the full physical cache because "
+                    "the reference press does not compact DynamicCache storage.",
                 "memory_preflight": memory_plan,
                 "restorekv_adapter": getattr(press, "restore_model_name", None) if press else None}
 

@@ -229,6 +229,10 @@ class CoreTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             eviction_ratio(0.3)
 
+    def test_pinned_kvpress_does_not_advertise_physical_compaction(self):
+        from memflow.research import kvpress_physical_compaction_available
+        self.assertFalse(kvpress_physical_compaction_available())
+
     def test_adaptive_plan_routes_by_memory_and_backend_support(self):
         config = CacheConfig(32, 32, 128, 2)
         plenty = plan_adaptive_cache(
@@ -241,7 +245,7 @@ class CoreTests(unittest.TestCase):
         # route is KVzip. The tighter prefill budget must reject.
         pressured = plan_adaptive_cache(
             config, context_tokens=100, max_question_tokens=12, max_new_tokens=4096,
-            available_bytes=1_600_000_000, restore_supported=True,
+            available_bytes=1_600_000_000, kvzip_supported=True, restore_supported=True,
         )
         self.assertTrue(pressured.admitted)
         self.assertEqual(pressured.method, "kvzip")
@@ -249,7 +253,7 @@ class CoreTests(unittest.TestCase):
         self.assertIn("RestoreKV reserve did not fit", pressured.reason)
         restore_over_budget = plan_adaptive_cache(
             config, context_tokens=100, max_question_tokens=12, max_new_tokens=4096,
-            available_bytes=1_500_000_000, restore_supported=True,
+            available_bytes=1_500_000_000, kvzip_supported=True, restore_supported=True,
         )
         self.assertFalse(restore_over_budget.admitted)
         self.assertEqual(restore_over_budget.method, "reject")
@@ -258,19 +262,19 @@ class CoreTests(unittest.TestCase):
                                 max_new_tokens=100_000)
         supported = plan_adaptive_cache(
             CacheConfig(32, 8, 128, 2), **large_generation,
-            available_bytes=9 * 1024**3, restore_supported=True,
+            available_bytes=9 * 1024**3, kvzip_supported=True, restore_supported=True,
         )
         self.assertEqual(supported.method, "restorekv")
         self.assertEqual(supported.retention_ratio, 0.25)
         fallback = plan_adaptive_cache(
             CacheConfig(32, 8, 128, 2), **large_generation,
-            available_bytes=8 * 1024**3, restore_supported=True,
+            available_bytes=8 * 1024**3, kvzip_supported=True, restore_supported=True,
         )
         self.assertEqual(fallback.method, "kvzip")
         self.assertIn("RestoreKV reserve did not fit", fallback.reason)
         unavailable = plan_adaptive_cache(
             CacheConfig(32, 8, 128, 2), **large_generation,
-            available_bytes=9 * 1024**3, restore_supported=False,
+            available_bytes=9 * 1024**3, kvzip_supported=True, restore_supported=False,
         )
         self.assertTrue(unavailable.admitted)
         self.assertEqual(unavailable.method, "kvzip")
@@ -326,7 +330,17 @@ class CoreTests(unittest.TestCase):
         )
         self.assertFalse(cannot_compress.admitted)
         self.assertEqual(cannot_compress.method, "reject")
-        self.assertIn("KVzip is unavailable", cannot_compress.reason)
+        self.assertIn("Physical KVzip compaction is unavailable", cannot_compress.reason)
+
+    def test_adaptive_plan_defaults_to_no_unverified_physical_compaction(self):
+        plan = plan_adaptive_cache(
+            CacheConfig(32, 32, 128, 2), context_tokens=100,
+            max_question_tokens=12, max_new_tokens=4096,
+            available_bytes=1_600_000_000, restore_supported=True,
+        )
+        self.assertFalse(plan.admitted)
+        self.assertEqual(plan.method, "reject")
+        self.assertIn("Physical KVzip compaction is unavailable", plan.reason)
 
     def test_transformers_fallback_reprefills_each_question_without_kvpress(self):
         from memflow.engine import TransformersEngine
@@ -382,6 +396,7 @@ class CoreTests(unittest.TestCase):
                                      "kvpress.pipeline": pipeline_module,
                                      "transformers": fake_transformers}), \
              patch("memflow.research.make_kvpress", return_value=press), \
+             patch("memflow.benchmarks._preflight", wraps=__import__("memflow.benchmarks", fromlist=["_preflight"])._preflight) as preflight, \
              patch("memflow.benchmarks._available_memory_bytes", return_value=4 * 1024**3):
             result = engine.answer_many("shared context", ["first question", "second question"],
                                         method="kvzip", retention_ratio=0.5,
@@ -393,6 +408,8 @@ class CoreTests(unittest.TestCase):
         self.assertEqual(FakePipeline.calls[0]["questions"], ["first question", "second question"])
         self.assertIs(FakePipeline.calls[0]["press"], press)
         self.assertEqual(result["reference_cache_tensor_bytes"], 2 * 1 * 2 * 3 * 32 * 2)
+        self.assertEqual(preflight.call_args.kwargs["retention_ratio"], 1.0)
+        self.assertIn("full physical cache", result["memory_semantics"])
 
     def test_profile_generate_separates_prefill_and_decode_forward_time(self):
         from memflow.engine import TransformersEngine

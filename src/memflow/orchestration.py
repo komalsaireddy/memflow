@@ -30,7 +30,7 @@ def plan_adaptive_cache(
     max_question_tokens: int = 0,
     max_new_tokens: int,
     available_bytes: int,
-    kvzip_supported: bool = True,
+    kvzip_supported: bool = False,
     restore_supported: bool,
     predicted_peak_bytes: int | None = None,
     user_budget_bytes: int | None = None,
