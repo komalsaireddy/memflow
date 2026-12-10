@@ -1,0 +1,8 @@
+{
+  "profile": "development",
+  "policy": "adaptive",
+  "safety_margin": 0.15,
+  "candidate_retention_ratios": [1.0, 0.5, 0.4, 0.25, 0.2, 0.1, 0.05],
+  "model_weights_loaded_automatically": false,
+  "compression_backend": null
+}

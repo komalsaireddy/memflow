@@ -1,0 +1,3 @@
+# Training pipeline status
+
+No MemFlow-specific RestoreKV trainer is implemented. The faithful research pipeline is in the [official RestoreKV repository](https://github.com/cvsp-lab/RestoreKV), not copied into this project. Upstream's documented training command uses a frozen full-cache teacher, trainable restore-token embeddings, LoRA rank 8/alpha 16, symmetric-KL distillation, budget-matched student, 5,000 steps and keep ratio range 0.025–0.25. It requires its teacher response mixture, matching model adapter setup and compatible NVIDIA stack. Do not train from synthetic data and call it a pretrained RestoreKV checkpoint. Obtain dataset licenses and keep derived artifacts under their applicable terms.

@@ -1,0 +1,25 @@
+cff-version: 1.2.0
+message: "If you use MemFlow AI, please cite the upstream research methods separately."
+title: "MemFlow AI"
+type: software
+date-released: 2026-12-10
+license: MIT
+references:
+  - type: article
+    title: "RestoreKV: Recovering Full-Cache Behavior Under Aggressive Query-Agnostic KV Cache Eviction"
+    authors:
+      - family-names: Baek
+        given-names: Changwoo
+      - family-names: Shin
+        given-names: Seungjun
+      - family-names: Kong
+        given-names: Kyeongbo
+    year: 2026
+    url: https://arxiv.org/abs/2608.01247
+  - type: article
+    title: "KVzip: Query-Agnostic KV Cache Compression with Context Reconstruction"
+    authors:
+      - family-names: Kim
+        given-names: Jang-Hyun
+    year: 2025
+    url: https://arxiv.org/abs/2505.23416

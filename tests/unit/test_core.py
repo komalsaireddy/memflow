@@ -1,0 +1,124 @@
+import unittest
+import tempfile
+from types import SimpleNamespace
+
+from memflow.cache import CacheConfig, config_from_hf, estimate_kv_bytes, inspect_legacy_cache
+from memflow.controller import Policy, Workload, choose_configuration
+from memflow.prediction import LinearRegressor, analytical_peak, regression_metrics
+from memflow.simulation import Link, transfer_estimate
+from memflow.store import BenchmarkStore
+from memflow.scheduler import RequestScheduler
+from memflow.research import eviction_ratio
+
+
+class FakeTensor:
+    def __init__(self, shape, dtype="float16"):
+        self.shape = shape
+        self.dtype = dtype
+
+    def numel(self):
+        return __import__("math").prod(self.shape)
+
+    def element_size(self):
+        return 2
+
+
+class CoreTests(unittest.TestCase):
+    def test_gqa_cache_size_uses_kv_heads(self):
+        self.assertEqual(estimate_kv_bytes(CacheConfig(32, 8, 128, 2), 100, 2), 26_214_400)
+
+    def test_cache_config_rejects_nonpositive_dimensions(self):
+        for invalid in (0, -1):
+            with self.subTest(invalid=invalid), self.assertRaises(ValueError):
+                CacheConfig(invalid, 8, 128, 2)
+
+    def test_estimator_rejects_negative_tokens(self):
+        with self.assertRaises(ValueError):
+            estimate_kv_bytes(CacheConfig(2, 2, 32, 2), -1)
+
+    def test_config_from_hf_supports_grouped_query_attention(self):
+        model = SimpleNamespace(num_hidden_layers=32, num_key_value_heads=8,
+                                num_attention_heads=32, hidden_size=4096)
+        self.assertEqual(config_from_hf(model, 2), CacheConfig(32, 8, 128, 2))
+
+    def test_inspection_reports_tensor_shapes_and_logical_bytes(self):
+        fake = FakeTensor((1, 8, 100, 128))
+        info = inspect_legacy_cache(((fake, fake),))
+        self.assertEqual(info["layers"], 1)
+        self.assertEqual(info["cached_tokens"], 100)
+        self.assertEqual(info["logical_bytes"], 409_600)
+        self.assertIsNone(info["physical_bytes"])
+
+    def test_controller_rejects_when_full_prefill_does_not_fit(self):
+        result = choose_configuration(CacheConfig(32, 8, 128, 2), Workload(
+            8192, 512, available_bytes=10_000_000, model_bytes=2_000_000,
+            policy=Policy.MEMORY_SAVING))
+        self.assertFalse(result.admitted)
+        self.assertTrue(result.queue)
+        self.assertIn("prefill", result.reason)
+
+    def test_controller_returns_supported_ratio_and_accounts_for_output(self):
+        result = choose_configuration(CacheConfig(4, 2, 32, 2), Workload(
+            100, 20, available_bytes=20_000_000, policy=Policy.ADAPTIVE))
+        self.assertTrue(result.admitted)
+        self.assertIn(result.retention_ratio, (0.05, 0.1, 0.2, 0.25, 0.4, 0.5, 1.0))
+        self.assertIsNotNone(result.estimated_final_cache_bytes)
+
+    def test_analytical_prediction_is_conservative(self):
+        estimate = analytical_peak(100, 200, 50, 0.2)
+        self.assertEqual(estimate.peak_bytes, 420)
+        self.assertIn("analytical", estimate.source)
+
+    def test_linear_regressor_trains_and_predicts(self):
+        model = LinearRegressor().fit([[1], [2], [3]], [2, 4, 6])
+        self.assertAlmostEqual(model.predict([4]), 8, delta=0.2)
+
+    def test_predictor_artifact_roundtrip(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = f"{directory}/model.json"
+            original = LinearRegressor().fit([[1], [2], [3]], [2, 4, 6])
+            original.save(path)
+            restored = LinearRegressor.load(path)
+            self.assertAlmostEqual(restored.predict([4]), 8, delta=0.2)
+
+    def test_regression_metrics(self):
+        result = regression_metrics([1, 3], [2, 1])
+        self.assertEqual(result["mae"], 1.5)
+        self.assertAlmostEqual(result["rmse"], 2.5 ** 0.5)
+
+    def test_simulator_labels_estimates_and_capacity(self):
+        result = transfer_estimate(1000, Link(1000, 0.01, 500), 2)
+        self.assertEqual(result["label"], "SIMULATED")
+        self.assertAlmostEqual(result["estimated_seconds"], 2.01)
+        self.assertFalse(result["fits_capacity"])
+
+    def test_benchmark_store_persists_and_lists_results(self):
+        with tempfile.TemporaryDirectory() as directory:
+            store = BenchmarkStore(f"{directory}/results.sqlite3")
+            result = {"benchmark_id": "run-1", "started_at": "2026-12-11T00:00:00Z",
+                "model_id": "test/model", "method": "full-cache baseline", "status": "completed",
+                "measured": True, "context_results": []}
+            store.save_benchmark(result)
+            self.assertEqual(store.get_benchmark("run-1"), result)
+            self.assertEqual(store.list_benchmarks(), [result])
+
+    def test_scheduler_admits_within_limit_and_releases_once(self):
+        scheduler = RequestScheduler(1)
+        lease = scheduler.try_reserve()
+        self.assertIsNotNone(lease)
+        self.assertIsNone(scheduler.try_reserve())
+        lease.release()
+        lease.release()
+        second = scheduler.try_reserve()
+        self.assertIsNotNone(second)
+        second.release()
+
+    def test_research_retention_maps_to_upstream_eviction_semantics(self):
+        self.assertEqual(eviction_ratio(0.5), 0.5)
+        self.assertEqual(eviction_ratio(0.05), 0.95)
+        with self.assertRaises(ValueError):
+            eviction_ratio(0.3)
+
+
+if __name__ == "__main__":
+    unittest.main()

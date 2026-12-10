@@ -1,0 +1,33 @@
+[build-system]
+requires = ["setuptools>=75"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "memflow-ai"
+version = "0.1.0"
+description = "Adaptive memory-aware LLM inference research platform"
+readme = "README.md"
+requires-python = ">=3.11"
+license = {file = "LICENSE"}
+dependencies = []
+
+[project.optional-dependencies]
+api = ["fastapi==0.166.0", "pydantic==2.14.4", "uvicorn[standard]==0.56.0", "psutil==7.2.2"]
+inference = ["torch==2.8.0", "transformers==4.51.3", "accelerate==1.8.1", "safetensors==0.5.3"]
+research-kvpress = ["kvpress==0.5.5"]
+test = ["pytest==9.2.0", "httpx==0.29.0"]
+lint = ["ruff==0.17.6"]
+
+[project.scripts]
+memflow = "memflow.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+pythonpath = ["src"]
+testpaths = ["tests"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py311"

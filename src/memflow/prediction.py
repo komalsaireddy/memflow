@@ -1,0 +1,109 @@
+"""Small online linear predictor with conservative analytical fallback."""
+
+from dataclasses import dataclass
+import json
+from math import sqrt
+from pathlib import Path
+from typing import Sequence
+
+
+@dataclass(frozen=True)
+class MemoryEstimate:
+    peak_bytes: int
+    source: str
+
+
+class LinearRegressor:
+    """A dependency-free SGD linear model; train only from recorded measurements."""
+    def __init__(self, learning_rate: float = 0.05, epochs: int = 1200):
+        self.learning_rate, self.epochs = learning_rate, epochs
+        self.weights: list[float] | None = None
+        self.feature_means: list[float] | None = None
+        self.feature_scales: list[float] | None = None
+        self.target_mean = 0.0
+        self.target_scale = 1.0
+
+    def fit(self, features: Sequence[Sequence[float]], targets: Sequence[float]) -> "LinearRegressor":
+        if not features or len(features) != len(targets):
+            raise ValueError("Training features and targets must be non-empty and aligned")
+        width = len(features[0])
+        if width == 0 or any(len(row) != width for row in features):
+            raise ValueError("Feature rows must have equal, nonzero width")
+        means = [sum(row[i] for row in features)/len(features) for i in range(width)]
+        scales = []
+        for i, mean in enumerate(means):
+            variance = sum((row[i]-mean)**2 for row in features)/len(features)
+            scales.append(sqrt(variance) or 1.0)
+        target_mean = sum(targets)/len(targets)
+        target_variance = sum((y-target_mean)**2 for y in targets)/len(targets)
+        target_scale = sqrt(target_variance) or 1.0
+        normalized = [[(x-m)/s for x, m, s in zip(row, means, scales)] for row in features]
+        normalized_targets = [(y-target_mean)/target_scale for y in targets]
+        weights = [0.0] * (width + 1)
+        for _ in range(self.epochs):
+            grad = [0.0] * len(weights)
+            for row, target in zip(normalized, normalized_targets):
+                error = weights[0] + sum(w*x for w, x in zip(weights[1:], row)) - target
+                grad[0] += error
+                for i, x in enumerate(row, 1):
+                    grad[i] += error*x
+            scale = self.learning_rate / len(features)
+            weights = [w - scale*g for w, g in zip(weights, grad)]
+        self.weights = weights
+        self.feature_means, self.feature_scales = means, scales
+        self.target_mean, self.target_scale = target_mean, target_scale
+        return self
+
+    def predict(self, features: Sequence[float]) -> float:
+        if self.weights is None:
+            raise RuntimeError("Predictor has not been trained")
+        if len(features) + 1 != len(self.weights):
+            raise ValueError("Feature width differs from trained model")
+        if self.feature_means is None or self.feature_scales is None:
+            raise RuntimeError("Predictor normalization state is missing")
+        normalized = [(x-m)/s for x, m, s in zip(features, self.feature_means, self.feature_scales)]
+        predicted = self.weights[0] + sum(w*x for w, x in zip(self.weights[1:], normalized))
+        return self.target_mean + predicted*self.target_scale
+
+    def save(self, path: str | Path) -> None:
+        if self.weights is None or self.feature_means is None or self.feature_scales is None:
+            raise RuntimeError("Train the predictor before saving it")
+        destination = Path(path)
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        destination.write_text(json.dumps({"format_version": 1, "weights": self.weights,
+            "feature_means": self.feature_means, "feature_scales": self.feature_scales,
+            "target_mean": self.target_mean, "target_scale": self.target_scale}, indent=2) + "\n")
+
+    @classmethod
+    def load(cls, path: str | Path) -> "LinearRegressor":
+        data = json.loads(Path(path).read_text())
+        if data.get("format_version") != 1:
+            raise ValueError("Unsupported predictor artifact format")
+        model = cls()
+        model.weights = [float(x) for x in data["weights"]]
+        model.feature_means = [float(x) for x in data["feature_means"]]
+        model.feature_scales = [float(x) for x in data["feature_scales"]]
+        model.target_mean = float(data["target_mean"])
+        model.target_scale = float(data["target_scale"])
+        if len(model.weights) != len(model.feature_means) + 1 or len(model.feature_means) != len(model.feature_scales):
+            raise ValueError("Predictor artifact has inconsistent dimensions")
+        if any(scale <= 0 for scale in model.feature_scales) or model.target_scale <= 0:
+            raise ValueError("Predictor artifact contains invalid normalization scales")
+        return model
+
+
+def regression_metrics(actual: Sequence[float], predicted: Sequence[float]) -> dict[str, float]:
+    if not actual or len(actual) != len(predicted):
+        raise ValueError("Actual and predicted values must be non-empty and aligned")
+    errors = [a-p for a, p in zip(actual, predicted)]
+    return {"mae": sum(abs(e) for e in errors)/len(errors),
+            "rmse": sqrt(sum(e*e for e in errors)/len(errors)),
+            "max_abs_error": max(abs(e) for e in errors)}
+
+
+def analytical_peak(cache_bytes: int, model_bytes: int, scratch_bytes: int,
+                    allocator_margin: float = 0.15) -> MemoryEstimate:
+    if min(cache_bytes, model_bytes, scratch_bytes) < 0 or allocator_margin < 0:
+        raise ValueError("Memory inputs and margin must be non-negative")
+    subtotal = cache_bytes + model_bytes + scratch_bytes
+    return MemoryEstimate(int(subtotal * (1 + allocator_margin)), "conservative analytical estimate")
